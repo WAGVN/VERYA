@@ -1,0 +1,257 @@
+#include <verya/assets/PakArchive.h>
+#include <verya/core/Log.h>
+#define MINIZ_NO_ZLIB_COMPATIBLE_NAMES
+#include <miniz.h>
+#include <algorithm>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+
+namespace verya {
+
+namespace {
+
+template <typename T>
+void writePod(std::ofstream &out, const T &val)
+{
+	out.write(reinterpret_cast<const char *>(&val), sizeof(T));
+}
+
+template <typename T>
+bool readPod(std::ifstream &in, T &val)
+{
+	return static_cast<bool>(in.read(reinterpret_cast<char *>(&val), sizeof(T)));
+}
+
+}
+
+///////////////////////////////////////////////////////////
+// PakArchive PUBLIC FUNCTIONS
+///////////////////////////////////////////////////////////
+
+bool PakArchive::writeArchive(const std::string &pakPath, const std::vector<PakBuildInput> &entries)
+{
+	std::error_code ec;
+	const std::filesystem::path parent = std::filesystem::path(pakPath).parent_path();
+	if (!parent.empty())
+		std::filesystem::create_directories(parent, ec);
+
+	std::ofstream out(pakPath, std::ios::out | std::ios::binary);
+	if (!out.is_open())
+	{
+		VERYA_LOG_ERROR("PakArchive", "Failed to create archive: ", pakPath);
+		return false;
+	}
+
+	const uint32 version = PAK_FORMAT_VERSION;
+	const uint32 count = static_cast<uint32>(entries.size());
+	uint64 tocOffset = 0;
+	const uint32 flags = 0;
+
+	out.write(MAGIC, 4);
+	writePod(out, version);
+	writePod(out, count);
+	const std::streampos tocOffsetPos = out.tellp();
+	writePod(out, tocOffset);
+	writePod(out, flags);
+
+	std::vector<PakEntryInfo> toc;
+	toc.reserve(entries.size());
+
+	for (const PakBuildInput &inEntry : entries)
+	{
+		PakEntryInfo info;
+		info.uuid = inEntry.uuid;
+		info.virtualPath = VFS::normalizePath(inEntry.virtualPath);
+		info.rawSize = inEntry.bytes.size();
+		info.crc32 = static_cast<uint32>(mz_crc32(MZ_CRC32_INIT, inEntry.bytes.data(), inEntry.bytes.size()));
+		info.dataOffset = static_cast<uint64>(out.tellp());
+
+		bool wroteCompressed = false;
+		if (inEntry.compress && !inEntry.bytes.empty())
+		{
+			mz_ulong compBound = mz_compressBound(static_cast<mz_ulong>(inEntry.bytes.size()));
+			std::vector<uint8> comp(compBound);
+			if (mz_compress2(comp.data(), &compBound, inEntry.bytes.data(), static_cast<mz_ulong>(inEntry.bytes.size()), MZ_DEFAULT_COMPRESSION) == MZ_OK &&
+			    compBound < inEntry.bytes.size())
+			{
+				info.compressed = true;
+				info.compressedSize = compBound;
+				out.write(reinterpret_cast<const char *>(comp.data()), static_cast<std::streamsize>(compBound));
+				wroteCompressed = true;
+			}
+		}
+
+		if (!wroteCompressed)
+		{
+			info.compressed = false;
+			info.compressedSize = inEntry.bytes.size();
+			if (!inEntry.bytes.empty())
+				out.write(reinterpret_cast<const char *>(inEntry.bytes.data()), static_cast<std::streamsize>(inEntry.bytes.size()));
+		}
+
+		toc.push_back(std::move(info));
+	}
+
+	tocOffset = static_cast<uint64>(out.tellp());
+	for (const PakEntryInfo &e : toc)
+	{
+		out.write(reinterpret_cast<const char *>(e.uuid.bytes().data()), 16);
+		const uint32 pathLen = static_cast<uint32>(e.virtualPath.size());
+		writePod(out, pathLen);
+		out.write(e.virtualPath.data(), pathLen);
+		writePod(out, e.dataOffset);
+		writePod(out, e.rawSize);
+		writePod(out, e.compressedSize);
+		writePod(out, e.crc32);
+		const uint8 compFlag = e.compressed ? 1 : 0;
+		writePod(out, compFlag);
+	}
+
+	out.seekp(tocOffsetPos);
+	writePod(out, tocOffset);
+	return out.good();
+}
+
+bool PakArchive::open(const std::string &pakPath)
+{
+	close();
+	std::ifstream in(pakPath, std::ios::in | std::ios::binary);
+	if (!in.is_open())
+		return false;
+
+	char magic[4] = {};
+	in.read(magic, 4);
+	if (std::memcmp(magic, MAGIC, 4) != 0)
+	{
+		VERYA_LOG_ERROR("PakArchive", "Invalid VPAK magic header: ", pakPath);
+		return false;
+	}
+
+	uint32 version = 0, count = 0, flags = 0;
+	uint64 tocOffset = 0;
+	if (!readPod(in, version) || !readPod(in, count) || !readPod(in, tocOffset) || !readPod(in, flags))
+		return false;
+
+	if (version == 0 || version > PAK_FORMAT_VERSION)
+		return false;
+
+	in.seekg(static_cast<std::streamoff>(tocOffset));
+	for (uint32 i = 0; i < count; ++i)
+	{
+		std::array<uint8, 16> uuidBytes{};
+		if (!in.read(reinterpret_cast<char *>(uuidBytes.data()), 16))
+			return false;
+
+		uint32 pathLen = 0;
+		if (!readPod(in, pathLen))
+			return false;
+
+		std::string vpath(pathLen, '\0');
+		if (pathLen > 0 && !in.read(vpath.data(), pathLen))
+			return false;
+
+		PakEntryInfo info;
+		info.uuid = UUID(uuidBytes);
+		info.virtualPath = VFS::normalizePath(vpath);
+		uint8 compFlag = 0;
+		if (!readPod(in, info.dataOffset) || !readPod(in, info.rawSize) || !readPod(in, info.compressedSize) ||
+		    !readPod(in, info.crc32) || !readPod(in, compFlag))
+		{
+			return false;
+		}
+		info.compressed = (compFlag != 0);
+		entries_[info.virtualPath] = std::move(info);
+	}
+
+	pakPath_ = pakPath;
+	return true;
+}
+
+void PakArchive::close()
+{
+	pakPath_.clear();
+	entries_.clear();
+}
+
+bool PakArchive::contains(const std::string &virtualPath) const
+{
+	return entries_.find(VFS::normalizePath(virtualPath)) != entries_.end();
+}
+
+bool PakArchive::readEntry(const std::string &virtualPath, std::vector<uint8> &outBytes) const
+{
+	auto it = entries_.find(VFS::normalizePath(virtualPath));
+	if (it == entries_.end() || pakPath_.empty())
+		return false;
+
+	const PakEntryInfo &info = it->second;
+	std::ifstream in(pakPath_, std::ios::in | std::ios::binary);
+	if (!in.is_open())
+		return false;
+
+	in.seekg(static_cast<std::streamoff>(info.dataOffset));
+	std::vector<uint8> payload(static_cast<size_t>(info.compressedSize));
+	if (info.compressedSize > 0 && !in.read(reinterpret_cast<char *>(payload.data()), static_cast<std::streamsize>(info.compressedSize)))
+		return false;
+
+	if (info.compressed)
+	{
+		outBytes.resize(static_cast<size_t>(info.rawSize));
+		mz_ulong dstLen = static_cast<mz_ulong>(info.rawSize);
+		if (mz_uncompress(outBytes.data(), &dstLen, payload.data(), static_cast<mz_ulong>(payload.size())) != MZ_OK)
+			return false;
+		outBytes.resize(dstLen);
+	}
+	else
+	{
+		outBytes = std::move(payload);
+	}
+
+	const uint32 actualCrc = static_cast<uint32>(mz_crc32(MZ_CRC32_INIT, outBytes.data(), outBytes.size()));
+	if (actualCrc != info.crc32)
+	{
+		VERYA_LOG_ERROR("PakArchive", "CRC mismatch reading entry: ", virtualPath);
+		return false;
+	}
+	return true;
+}
+
+std::vector<std::string> PakArchive::listPaths(const std::string &prefix) const
+{
+	std::vector<std::string> out;
+	const std::string norm = VFS::normalizePath(prefix);
+	for (const auto &kv : entries_)
+	{
+		if (norm.empty() || kv.first.rfind(norm, 0) == 0)
+			out.push_back(kv.first);
+	}
+	std::sort(out.begin(), out.end());
+	return out;
+}
+
+///////////////////////////////////////////////////////////
+// ArchiveMount PUBLIC FUNCTIONS
+///////////////////////////////////////////////////////////
+
+bool ArchiveMount::open(const std::string &pakPath)
+{
+	return archive_.open(pakPath);
+}
+
+bool ArchiveMount::exists(const std::string &virtualPath) const
+{
+	return archive_.contains(virtualPath);
+}
+
+bool ArchiveMount::readBytes(const std::string &virtualPath, std::vector<uint8> &outBytes) const
+{
+	return archive_.readEntry(virtualPath, outBytes);
+}
+
+std::vector<std::string> ArchiveMount::listFiles(const std::string &prefix) const
+{
+	return archive_.listPaths(prefix);
+}
+
+}

@@ -38,14 +38,14 @@ Status Legend: `[x]` Verified & Tested | `[ ]` Pending
 - [x] M3 Unit & GPU Offscreen Tests green
 
 ## Milestone 4 — Full Gameplay Support
-- [ ] Box2D 2D physics wrapper (XY bodies, sensors, triggers, raycasts, tilemap colliders)
-- [ ] CPU `ParticleSystem` with fixed seed reproducibility & lighting/sorting integration
-- [ ] `AudioEngine` via miniaudio (pooled SFX, streaming music, master/bus volume, fade, 2D pan/attenuation, missing-asset silence fallback)
-- [ ] In-game 2D `UISystem` (9-slice panels, buttons, progress bars, i18n labels, inventory slots)
-- [ ] Lua 5.4 scripting engine with file:line error isolation & complete `verya.*` API
-- [ ] `.meta` UUID asset database (survives rename/move), extensible `AssetRegistry`, live `HotReload`
-- [ ] Unified `VFS` (`DirectoryMount` vs `ArchiveMount` `.vpak`) & standalone `GameExporter`
-- [ ] M4 Unit & Integration Tests green
+- [x] Box2D 2D physics wrapper (XY bodies, sensors, triggers, raycasts, tilemap colliders)
+- [x] CPU `ParticleSystem` with fixed seed reproducibility & lighting/sorting integration
+- [x] `AudioEngine` via miniaudio (pooled SFX, streaming music, master/bus volume, fade, 2D pan/attenuation, missing-asset silence fallback)
+- [x] In-game 2D `UISystem` (9-slice panels, buttons, progress bars, i18n labels, inventory slots)
+- [x] Lua 5.4 scripting engine with file:line error isolation & complete `verya.*` API
+- [x] `.meta` UUID asset database (survives rename/move), extensible `AssetRegistry`, live `HotReload`
+- [x] Unified `VFS` (`DirectoryMount` vs `ArchiveMount` `.vpak`) & standalone `GameExporter`
+- [x] M4 Unit & Integration Tests green
 
 ## Milestone 5 — Editor & Feature Showcase
 - [ ] Undoable/redoable `CommandBus` covering 100% of editor operations

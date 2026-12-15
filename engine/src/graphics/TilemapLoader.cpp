@@ -1,5 +1,6 @@
 #include <verya/graphics/TilemapLoader.h>
 #include <verya/core/Log.h>
+#define MINIZ_NO_ZLIB_COMPATIBLE_NAMES
 #include <miniz.h>
 #include <nlohmann/json.hpp>
 #include <pugixml.hpp>
