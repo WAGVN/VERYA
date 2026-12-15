@@ -1,0 +1,12 @@
+{
+  "orientation": "orthogonal",
+  "width": 8,
+  "height": 8,
+  "tilewidth": 32,
+  "tileheight": 32,
+  "tilesets": [{"firstgid": 1, "name": "tiles", "tilewidth": 32, "tileheight": 32, "tilecount": 2, "columns": 2, "image": "tiles.png", "imagewidth": 64, "imageheight": 32}],
+  "layers": [
+    {"type": "tilelayer", "name": "Ground", "width": 8, "height": 8, "data": [1,1,1,1,1,1,1,1, 1,2,2,1,1,2,2,1, 1,1,1,1,1,1,1,1, 1,1,1,1,1,1,1,1, 1,2,1,1,1,1,2,1, 1,1,1,1,1,1,1,1, 1,1,1,1,1,1,1,1, 1,1,1,1,1,1,1,1]},
+    {"type": "objectgroup", "name": "Collisions", "objects": [{"id": 1, "name": "Wall", "type": "Collider", "x": 128, "y": 64, "width": 32, "height": 32}]}
+  ]
+}

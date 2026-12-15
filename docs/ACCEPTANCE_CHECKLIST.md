@@ -48,11 +48,11 @@ Status Legend: `[x]` Verified & Tested | `[ ]` Pending
 - [x] M4 Unit & Integration Tests green
 
 ## Milestone 5 — Editor & Feature Showcase
-- [ ] Undoable/redoable `CommandBus` covering 100% of editor operations
-- [ ] `verya_cli` & Lua editor automation scripting (fully AI-controllable)
-- [ ] ImGui + NVRHI Docking GUI Editor (ZH/EN live toggle, Viewport, Hierarchy, Inspector, Asset Browser, Console, Debug Draw, Export)
-- [ ] Comprehensive Feature Showcase scene exercising every component & full Lua API
-- [ ] M5 Tests & Editor smoke test green
+- [x] Undoable/redoable `CommandBus` covering 100% of editor operations
+- [x] `verya_cli` & Lua editor automation scripting (fully AI-controllable)
+- [x] ImGui + NVRHI Docking GUI Editor (ZH/EN live toggle, Viewport, Hierarchy, Inspector, Asset Browser, Console, Debug Draw, Export)
+- [x] Comprehensive Feature Showcase scene exercising every component & full Lua API
+- [x] M5 Tests & Editor smoke test green
 
 ## Milestone 6 — Don't Starve Survival Prototype
 - [ ] Built & exported purely via CLI/Lua automation from an empty project directory

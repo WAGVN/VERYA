@@ -1,0 +1,841 @@
+{
+  "entities": [
+    {
+      "components": {
+        "AudioListener2D": {
+          "active": true,
+          "masterVolume": 1.0
+        },
+        "Camera2D": {
+          "orientation": 0,
+          "pixelPerfect": true,
+          "pixelsPerUnit": 1.0,
+          "primary": true,
+          "rotationDeg": 0.0,
+          "viewportHeight": 720,
+          "viewportWidth": 1280,
+          "zoom": 1.0
+        },
+        "Tag": {
+          "active": true,
+          "name": "MainCamera",
+          "tag": "Default",
+          "uuid": "ae882f04-700d-43e2-a7ca-dd7748f43a86"
+        },
+        "Transform2D": {
+          "position": [
+            0.0,
+            0.0
+          ],
+          "rotationDeg": 0.0,
+          "scale": [
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "components": {
+        "Parallax": {
+          "autoVelocity": [
+            0.0,
+            0.0
+          ],
+          "depth": 0,
+          "layer": -50,
+          "offset": [
+            0.0,
+            0.0
+          ],
+          "repeatX": true,
+          "repeatY": false,
+          "scrollFactor": [
+            0.30000001192092896,
+            0.10000000149011612
+          ],
+          "size": [
+            256.0,
+            128.0
+          ],
+          "texture": {
+            "pathHint": "assets/clouds.png",
+            "uuid": ""
+          },
+          "tint": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "visible": true
+        },
+        "Tag": {
+          "active": true,
+          "name": "ParallaxClouds",
+          "tag": "Default",
+          "uuid": "2f33eb67-aebb-4550-a6cb-342f4809af18"
+        },
+        "Transform2D": {
+          "position": [
+            0.0,
+            0.0
+          ],
+          "rotationDeg": 0.0,
+          "scale": [
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "components": {
+        "Tag": {
+          "active": true,
+          "name": "WorldMap",
+          "tag": "Default",
+          "uuid": "0a2a0abe-037d-4451-80c4-b351fcfe872c"
+        },
+        "Tilemap": {
+          "activeRadiusChunks": 2,
+          "chunkSize": 16,
+          "generateCollisions": true,
+          "sortLayer": -10,
+          "tilemap": {
+            "pathHint": "assets/world.tmj",
+            "uuid": ""
+          },
+          "visible": true
+        },
+        "Transform2D": {
+          "position": [
+            0.0,
+            0.0
+          ],
+          "rotationDeg": 0.0,
+          "scale": [
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "components": {
+        "Animator": {
+          "atlas": {
+            "pathHint": "",
+            "uuid": ""
+          },
+          "currentClip": "idle",
+          "elapsed": 0.0,
+          "frameIndex": 0,
+          "loop": true,
+          "playing": true,
+          "speed": 1.0
+        },
+        "AudioSource2D": {
+          "audio": {
+            "pathHint": "assets/step.wav",
+            "uuid": ""
+          },
+          "bus": "SFX",
+          "loop": false,
+          "maxDistance": 800.0,
+          "minDistance": 80.0,
+          "pitch": 1.0,
+          "playOnStart": false,
+          "spatial2D": true,
+          "volume": 1.0
+        },
+        "Collider2D": {
+          "categoryBits": 1,
+          "density": 1.0,
+          "friction": 0.30000001192092896,
+          "halfExtents": [
+            20.0,
+            20.0
+          ],
+          "isSensor": false,
+          "maskBits": 65535,
+          "offset": [
+            0.0,
+            0.0
+          ],
+          "radius": 24.0,
+          "restitution": 0.0,
+          "shape": 0,
+          "vertices": []
+        },
+        "PseudoHeight": {
+          "bounceRestitution": 0.4000000059604645,
+          "gravityZ": -400.0,
+          "grounded": true,
+          "heightScaleFactor": 0.0005000000237487257,
+          "zOffset": 10.0,
+          "zVelocity": 0.0
+        },
+        "RigidBody2D": {
+          "angularDamping": 0.5,
+          "bodyType": 2,
+          "bullet": false,
+          "fixedRotation": true,
+          "gravityScale": 0.0,
+          "linearDamping": 0.0
+        },
+        "Script": {
+          "enabled": true,
+          "propertiesJson": "{}",
+          "script": {
+            "pathHint": "scripts/showcase_controller.lua",
+            "uuid": ""
+          }
+        },
+        "ShadowCaster2D": {
+          "baseSize": [
+            42.0,
+            14.0
+          ],
+          "color": [
+            0.0,
+            0.0,
+            0.0,
+            0.44999998807907104
+          ],
+          "enabled": true,
+          "offset": [
+            0.0,
+            -4.0
+          ],
+          "type": 0
+        },
+        "Sprite": {
+          "additive": false,
+          "depth": 0,
+          "flipX": false,
+          "flipY": false,
+          "layer": 0,
+          "nineSlice": {
+            "bottom": 0.0,
+            "left": 0.0,
+            "right": 0.0,
+            "top": 0.0
+          },
+          "normalMap": {
+            "pathHint": "assets/hero_n.png",
+            "uuid": ""
+          },
+          "pivot": [
+            0.5,
+            0.5
+          ],
+          "size": [
+            64.0,
+            64.0
+          ],
+          "texture": {
+            "pathHint": "assets/hero.png",
+            "uuid": ""
+          },
+          "tint": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "useNineSlice": false,
+          "uvRect": [
+            0.0,
+            0.0,
+            1.0,
+            1.0
+          ],
+          "visible": true,
+          "ySortOffset": 0.0
+        },
+        "Tag": {
+          "active": true,
+          "name": "ShowcaseHero",
+          "tag": "Default",
+          "uuid": "666d2f46-ecf1-4b1b-bb22-5cda02886019"
+        },
+        "Transform2D": {
+          "position": [
+            -40.0,
+            0.0
+          ],
+          "rotationDeg": 0.0,
+          "scale": [
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "components": {
+        "Light2D": {
+          "castShadows": true,
+          "color": [
+            1.0,
+            0.6499999761581421,
+            0.20000000298023224,
+            1.0
+          ],
+          "direction": [
+            0.5,
+            -0.800000011920929
+          ],
+          "enabled": true,
+          "innerConeDeg": 20.0,
+          "intensity": 2.0,
+          "lightZ": 48.0,
+          "outerConeDeg": 45.0,
+          "radius": 260.0,
+          "type": 0
+        },
+        "ParticleEmitter": {
+          "angleMaxDeg": 120.0,
+          "angleMinDeg": 60.0,
+          "burstCount": 5,
+          "colorEnd": [
+            0.800000011920929,
+            0.10000000149011612,
+            0.0,
+            0.0
+          ],
+          "colorStart": [
+            1.0,
+            0.699999988079071,
+            0.20000000298023224,
+            1.0
+          ],
+          "depth": 0,
+          "drag": 0.20000000298023224,
+          "gravity": [
+            0.0,
+            20.0
+          ],
+          "layer": 5,
+          "lifetimeMax": 1.2000000476837158,
+          "lifetimeMin": 0.5,
+          "lit": true,
+          "loop": true,
+          "maxParticles": 256,
+          "playing": true,
+          "rate": 25.0,
+          "seed": 999,
+          "sizeEnd": 2.0,
+          "sizeStart": 10.0,
+          "speedMax": 80.0,
+          "speedMin": 30.0,
+          "texture": {
+            "pathHint": "",
+            "uuid": ""
+          }
+        },
+        "ShadowOccluder2D": {
+          "enabled": true,
+          "vertices": [
+            [
+              -8.0,
+              -8.0
+            ],
+            [
+              8.0,
+              -8.0
+            ],
+            [
+              8.0,
+              8.0
+            ],
+            [
+              -8.0,
+              8.0
+            ]
+          ]
+        },
+        "Tag": {
+          "active": true,
+          "name": "Campfire",
+          "tag": "Default",
+          "uuid": "1e36771c-fe3f-4e2a-87f8-ea25b6fd081b"
+        },
+        "Transform2D": {
+          "position": [
+            64.0,
+            0.0
+          ],
+          "rotationDeg": 0.0,
+          "scale": [
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "components": {
+        "Collider2D": {
+          "categoryBits": 1,
+          "density": 1.0,
+          "friction": 0.30000001192092896,
+          "halfExtents": [
+            24.0,
+            48.0
+          ],
+          "isSensor": true,
+          "maskBits": 65535,
+          "offset": [
+            0.0,
+            0.0
+          ],
+          "radius": 24.0,
+          "restitution": 0.0,
+          "shape": 0,
+          "vertices": []
+        },
+        "RigidBody2D": {
+          "angularDamping": 0.5,
+          "bodyType": 0,
+          "bullet": false,
+          "fixedRotation": true,
+          "gravityScale": 0.0,
+          "linearDamping": 4.0
+        },
+        "Tag": {
+          "active": true,
+          "name": "TriggerZone",
+          "tag": "Default",
+          "uuid": "0be64c5a-c143-419c-9974-d69a5f5f2650"
+        },
+        "Transform2D": {
+          "position": [
+            120.0,
+            0.0
+          ],
+          "rotationDeg": 0.0,
+          "scale": [
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "components": {
+        "Tag": {
+          "active": true,
+          "name": "WorldSignCJK",
+          "tag": "Default",
+          "uuid": "5e1ca858-5d4b-4e5b-acff-4ce875bc0f22"
+        },
+        "Text2D": {
+          "color": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "depth": 0,
+          "font": {
+            "pathHint": "",
+            "uuid": ""
+          },
+          "fontSize": 24.0,
+          "i18nKey": "",
+          "isSDF": true,
+          "layer": 10,
+          "maxWidth": 0.0,
+          "outlineColor": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "outlineWidth": 0.0,
+          "text": "Verya 2D 引擎特性展示",
+          "visible": true
+        },
+        "Transform2D": {
+          "position": [
+            0.0,
+            80.0
+          ],
+          "rotationDeg": 0.0,
+          "scale": [
+            1.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "components": {
+        "Tag": {
+          "active": true,
+          "name": "HUD_Canvas",
+          "tag": "Default",
+          "uuid": "4b3d5cac-150a-4bf2-a30b-1d71b3947330"
+        },
+        "Transform2D": {
+          "position": [
+            0.0,
+            0.0
+          ],
+          "rotationDeg": 0.0,
+          "scale": [
+            1.0,
+            1.0
+          ]
+        },
+        "UICanvas": {
+          "referenceHeight": 720,
+          "referenceWidth": 1280,
+          "sortOrder": 0,
+          "visible": true
+        }
+      }
+    },
+    {
+      "components": {
+        "Hierarchy": {
+          "parentUuid": "4b3d5cac-150a-4bf2-a30b-1d71b3947330"
+        },
+        "Tag": {
+          "active": true,
+          "name": "HUD_Panel",
+          "tag": "Default",
+          "uuid": "05941982-82d0-4e86-a08e-9a56dab09816"
+        },
+        "Transform2D": {
+          "position": [
+            0.0,
+            0.0
+          ],
+          "rotationDeg": 0.0,
+          "scale": [
+            1.0,
+            1.0
+          ]
+        },
+        "UIElement": {
+          "anchorMax": [
+            0.0,
+            0.0
+          ],
+          "anchorMin": [
+            0.0,
+            0.0
+          ],
+          "fillColor": [
+            0.20000000298023224,
+            0.800000011920929,
+            0.30000001192092896,
+            1.0
+          ],
+          "font": {
+            "pathHint": "",
+            "uuid": ""
+          },
+          "fontSize": 20.0,
+          "hoverTint": [
+            0.8999999761581421,
+            0.949999988079071,
+            1.0,
+            1.0
+          ],
+          "i18nKey": "",
+          "interactive": true,
+          "nineSlice": {
+            "bottom": 8.0,
+            "left": 8.0,
+            "right": 8.0,
+            "top": 8.0
+          },
+          "onClickAction": "",
+          "position": [
+            16.0,
+            16.0
+          ],
+          "pressedTint": [
+            0.699999988079071,
+            0.800000011920929,
+            0.8999999761581421,
+            1.0
+          ],
+          "progress": 1.0,
+          "size": [
+            260.0,
+            80.0
+          ],
+          "text": "",
+          "texture": {
+            "pathHint": "assets/panel_9slice.png",
+            "uuid": ""
+          },
+          "tint": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "visible": true,
+          "widgetType": 0
+        }
+      }
+    },
+    {
+      "components": {
+        "Hierarchy": {
+          "parentUuid": "4b3d5cac-150a-4bf2-a30b-1d71b3947330"
+        },
+        "Tag": {
+          "active": true,
+          "name": "HUD_Label",
+          "tag": "Default",
+          "uuid": "a1a1da3c-8336-483a-8e23-9daa4f27f8f1"
+        },
+        "Transform2D": {
+          "position": [
+            0.0,
+            0.0
+          ],
+          "rotationDeg": 0.0,
+          "scale": [
+            1.0,
+            1.0
+          ]
+        },
+        "UIElement": {
+          "anchorMax": [
+            0.0,
+            0.0
+          ],
+          "anchorMin": [
+            0.0,
+            0.0
+          ],
+          "fillColor": [
+            0.20000000298023224,
+            0.800000011920929,
+            0.30000001192092896,
+            1.0
+          ],
+          "font": {
+            "pathHint": "",
+            "uuid": ""
+          },
+          "fontSize": 20.0,
+          "hoverTint": [
+            0.8999999761581421,
+            0.949999988079071,
+            1.0,
+            1.0
+          ],
+          "i18nKey": "",
+          "interactive": true,
+          "nineSlice": {
+            "bottom": 8.0,
+            "left": 8.0,
+            "right": 8.0,
+            "top": 8.0
+          },
+          "onClickAction": "",
+          "position": [
+            28.0,
+            24.0
+          ],
+          "pressedTint": [
+            0.699999988079071,
+            0.800000011920929,
+            0.8999999761581421,
+            1.0
+          ],
+          "progress": 1.0,
+          "size": [
+            220.0,
+            28.0
+          ],
+          "text": "Loading...",
+          "texture": {
+            "pathHint": "",
+            "uuid": ""
+          },
+          "tint": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "visible": true,
+          "widgetType": 1
+        }
+      }
+    },
+    {
+      "components": {
+        "Hierarchy": {
+          "parentUuid": "4b3d5cac-150a-4bf2-a30b-1d71b3947330"
+        },
+        "Tag": {
+          "active": true,
+          "name": "HUD_Bar",
+          "tag": "Default",
+          "uuid": "5b247e0b-80e3-42ce-96b0-01d2072c77f8"
+        },
+        "Transform2D": {
+          "position": [
+            0.0,
+            0.0
+          ],
+          "rotationDeg": 0.0,
+          "scale": [
+            1.0,
+            1.0
+          ]
+        },
+        "UIElement": {
+          "anchorMax": [
+            0.0,
+            0.0
+          ],
+          "anchorMin": [
+            0.0,
+            0.0
+          ],
+          "fillColor": [
+            0.20000000298023224,
+            0.800000011920929,
+            0.30000001192092896,
+            1.0
+          ],
+          "font": {
+            "pathHint": "",
+            "uuid": ""
+          },
+          "fontSize": 20.0,
+          "hoverTint": [
+            0.8999999761581421,
+            0.949999988079071,
+            1.0,
+            1.0
+          ],
+          "i18nKey": "",
+          "interactive": true,
+          "nineSlice": {
+            "bottom": 8.0,
+            "left": 8.0,
+            "right": 8.0,
+            "top": 8.0
+          },
+          "onClickAction": "",
+          "position": [
+            28.0,
+            58.0
+          ],
+          "pressedTint": [
+            0.699999988079071,
+            0.800000011920929,
+            0.8999999761581421,
+            1.0
+          ],
+          "progress": 1.0,
+          "size": [
+            220.0,
+            20.0
+          ],
+          "text": "",
+          "texture": {
+            "pathHint": "",
+            "uuid": ""
+          },
+          "tint": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "visible": true,
+          "widgetType": 3
+        }
+      }
+    },
+    {
+      "components": {
+        "Script": {
+          "enabled": true,
+          "propertiesJson": "{}",
+          "script": {
+            "pathHint": "scripts/faulty_isolated.lua",
+            "uuid": ""
+          }
+        },
+        "Tag": {
+          "active": true,
+          "name": "FaultyTestEntity",
+          "tag": "Default",
+          "uuid": "6e4ca1f0-ea7c-44a4-a6df-7e2b806151fe"
+        },
+        "Transform2D": {
+          "position": [
+            0.0,
+            0.0
+          ],
+          "rotationDeg": 0.0,
+          "scale": [
+            1.0,
+            1.0
+          ]
+        }
+      }
+    }
+  ],
+  "formatVersion": 1,
+  "lighting": {
+    "ambientColor": [
+      0.3499999940395355,
+      0.4000000059604645,
+      0.550000011920929,
+      1.0
+    ],
+    "ambientIntensity": 0.75,
+    "caveMode": false,
+    "dominantLightDirection": [
+      0.5,
+      -0.800000011920929
+    ],
+    "lightmap": {
+      "pathHint": "",
+      "uuid": ""
+    }
+  },
+  "postProcess": {
+    "colorTint": [
+      1.0,
+      1.0,
+      1.0,
+      1.0
+    ],
+    "contrast": 1.0499999523162842,
+    "exposure": 1.0,
+    "filter": 0,
+    "filterIntensity": 0.0,
+    "saturation": 1.0499999523162842,
+    "shakeMaxAngleDeg": 2.5,
+    "shakeMaxOffset": 18.0,
+    "shakeTrauma": 0.0,
+    "temperature": 0.0,
+    "toneMap": 2,
+    "vignetteColor": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "vignetteIntensity": 0.25,
+    "vignetteSmoothness": 0.44999998807907104
+  },
+  "sceneName": "FeatureShowcase"
+}
