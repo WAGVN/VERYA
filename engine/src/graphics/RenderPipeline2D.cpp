@@ -110,8 +110,6 @@ void RenderPipeline2D::renderFrame(
 	if (!initialized_ || !device || !cmdList || !finalRT_.isValid())
 		return;
 
-	scene.updateWorldTransforms();
-
 	// Pass 1: Pure-2D MRT G-Buffer (Albedo + Normal)
 	renderer_.beginScene(camera);
 	ParallaxSystem::submit(scene, camera, renderer_, callbacks.resolveTexture);
@@ -125,6 +123,10 @@ void RenderPipeline2D::renderFrame(
 	shadowSys_.renderOccluderMask(cmdList, scene, camera, shadowMaskRT_);
 
 	// Pass 3: Per-pixel 2D Normal-Mapped Lighting
+	nvrhi::ITexture *lightmapTex = callbacks.lightmapTexture;
+	if (!lightmapTex && scene.lighting().lightmap.isValid() && callbacks.resolveTexture)
+		lightmapTex = callbacks.resolveTexture(scene.lighting().lightmap, AssetRef{}).albedo;
+
 	lightingPass_.render(
 	    cmdList,
 	    scene,
@@ -133,7 +135,7 @@ void RenderPipeline2D::renderFrame(
 	    gbufferRT_.secondaryTexture(),
 	    shadowMaskRT_.colorTexture(),
 	    litRT_.framebuffer(),
-	    nullptr,
+	    lightmapTex,
 	    callbacks.shadowStrength);
 
 	// Pass 4: Lightweight Post-Processing
@@ -181,20 +183,9 @@ void RenderPipeline2D::renderWorldText2D(
 	if (!font || !font->isLoaded())
 		return;
 
-	struct WorldTextItem
-	{
-		SortKey sortKey;
-		std::string text;
-		Vec2 pos;
-		float fontSize;
-		Color color;
-		Color outlineColor;
-		float outlineWidth;
-		float maxWidth;
-	};
-
 	const Registry &reg = scene.registry();
-	std::vector<WorldTextItem> items;
+	const Rectf viewBounds = camera.worldBounds();
+	worldTextScratch_.clear();
 	reg.each<Text2DComponent>([&](Entity e, const Text2DComponent &t2d) {
 		if (!t2d.visible)
 			return;
@@ -208,33 +199,40 @@ void RenderPipeline2D::renderWorldText2D(
 			return;
 
 		const auto *tr = reg.tryGet<Transform2DComponent>(e);
-		const Vec2 pos = wt ? wt->position : (tr ? tr->position : Vec2(0.0f));
+		const Vec2 pos = wt ? wt->position : (reg.has<HierarchyComponent>(e) ? scene.computeWorldTransform(e).position : (tr ? tr->position : Vec2(0.0f)));
 		const Vec2 scl = wt ? wt->scale : (tr ? tr->scale : Vec2(1.0f));
 		const float effSize = t2d.fontSize * std::max(0.1f, std::abs(scl.y));
+
+		// Broad frustum culling in world space
+		const float marginX = (t2d.maxWidth > 0.0f) ? t2d.maxWidth : std::max(256.0f, effSize * 12.0f);
+		const float marginY = std::max(128.0f, effSize * 4.0f);
+		if ((pos.x + marginX) < viewBounds.x || (pos.x - marginX) > (viewBounds.x + viewBounds.w) ||
+		    (pos.y + marginY) < viewBounds.y || (pos.y - marginY) > (viewBounds.y + viewBounds.h))
+			return;
 
 		const std::string resolvedText = !t2d.i18nKey.empty() ? Localization::instance().get(t2d.i18nKey) : t2d.text;
 		if (resolvedText.empty())
 			return;
 
-		items.push_back({ SortKey::make(t2d.layer, t2d.depth, pos.y),
-		                  resolvedText,
-		                  pos,
-		                  effSize,
-		                  t2d.color,
-		                  t2d.outlineColor,
-		                  t2d.outlineWidth,
-		                  t2d.maxWidth });
+		worldTextScratch_.push_back({ SortKey::make(t2d.layer, t2d.depth, pos.y),
+		                              resolvedText,
+		                              pos,
+		                              effSize,
+		                              t2d.color,
+		                              t2d.outlineColor,
+		                              t2d.outlineWidth,
+		                              t2d.maxWidth });
 	});
 
-	if (items.empty())
+	if (worldTextScratch_.empty())
 		return;
 
-	std::stable_sort(items.begin(), items.end(), [](const WorldTextItem &a, const WorldTextItem &b) {
+	std::stable_sort(worldTextScratch_.begin(), worldTextScratch_.end(), [](const WorldTextItem &a, const WorldTextItem &b) {
 		return a.sortKey < b.sortKey;
 	});
 
 	textRenderer_.beginSDFBatch();
-	for (const WorldTextItem &item : items)
+	for (const WorldTextItem &item : worldTextScratch_)
 	{
 		if (item.outlineWidth > 0.05f)
 		{

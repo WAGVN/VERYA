@@ -132,7 +132,7 @@ bool AnimationLibrary::loadFromVFS(const VFS &vfs, const AssetDatabase &assetDb,
 		std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) {
 			return static_cast<char>(std::tolower(c));
 		});
-		if (rec.type == AssetType::ATLAS || lower.ends_with(".anim.json") || lower.ends_with(".clips.json"))
+		if (lower.ends_with(".anim.json") || lower.ends_with(".clips.json"))
 			addCandidate(rec.virtualPath);
 	}
 

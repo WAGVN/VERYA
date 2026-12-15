@@ -60,6 +60,11 @@ std::vector<UIEvent> UISystem::update(Scene &scene, const Input &input, uint32 s
 			if (!tag->active)
 				return;
 		}
+		if (const auto *wt = reg.tryGet<WorldTransform2DComponent>(entity))
+		{
+			if (!wt->activeInHierarchy)
+				return;
+		}
 		const Rectf r = computeElementRect(elem, canvasW, canvasH);
 		if (r.contains(uiMouse))
 			topHover = entity;
@@ -164,6 +169,11 @@ void UISystem::render(
 		if (const auto *tag = reg.tryGet<TagComponent>(entity))
 		{
 			if (!tag->active)
+				return;
+		}
+		if (const auto *wt = reg.tryGet<WorldTransform2DComponent>(entity))
+		{
+			if (!wt->activeInHierarchy)
 				return;
 		}
 

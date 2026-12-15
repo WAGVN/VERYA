@@ -242,6 +242,7 @@ int main(int argc, char **argv)
 
 			for (int w = 0; w < 3; ++w)
 			{
+				scene.updateWorldTransforms();
 				rhi.commandList()->open();
 				pipeline.renderFrame(rhi.device(), rhi.commandList(), scene, cam, 1.0f / 60.0f, static_cast<float>(w) * 0.016f, cbs);
 				rhi.commandList()->close();
@@ -254,6 +255,7 @@ int main(int argc, char **argv)
 			for (int f = 0; f < frames; ++f)
 			{
 				const double t0 = nowMs();
+				scene.updateWorldTransforms();
 				rhi.commandList()->open();
 				pipeline.renderFrame(rhi.device(), rhi.commandList(), scene, cam, 1.0f / 60.0f, static_cast<float>(f) * 0.016f, cbs);
 				rhi.commandList()->close();
@@ -285,6 +287,7 @@ int main(int argc, char **argv)
 			cbs.defaultFont = &sdfFont;
 
 			// Warmup caches glyph atlas on first frame
+			scene.updateWorldTransforms();
 			rhi.commandList()->open();
 			pipeline.renderFrame(rhi.device(), rhi.commandList(), scene, cam, 1.0f / 60.0f, 0.0f, cbs);
 			rhi.commandList()->close();
@@ -296,6 +299,7 @@ int main(int argc, char **argv)
 			for (int f = 0; f < frames; ++f)
 			{
 				const double t0 = nowMs();
+				scene.updateWorldTransforms();
 				rhi.commandList()->open();
 				pipeline.renderFrame(rhi.device(), rhi.commandList(), scene, cam, 1.0f / 60.0f, static_cast<float>(f) * 0.016f, cbs);
 				rhi.commandList()->close();

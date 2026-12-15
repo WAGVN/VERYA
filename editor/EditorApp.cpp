@@ -126,9 +126,9 @@ int EditorApp::run(int argc, char **argv)
 	{
 		pipeline_.initialize(rhi_.device(), rhi_.commandList());
 		imguiBackend_.initialize(rhi_.device(), rhi_.commandList());
+		assetManager_.initialize(rhi_.device(), &session_.vfs(), &session_.assetDb());
 		defaultFont_ = std::make_unique<SDFFont>();
 		defaultFont_->loadFromFile("", 28.0f, 1024);
-		uploadCmd_ = rhi_.device()->createCommandList();
 
 		ensureViewportRenderTargets(desiredVpW_, desiredVpH_);
 
@@ -150,12 +150,7 @@ int EditorApp::run(int argc, char **argv)
 					if (type == AssetType::TEXTURE)
 					{
 						rhi_.waitIdle();
-						textureCache_.erase(norm);
-						hintTexCache_.erase(vpath);
-						hintTexCache_.erase(norm);
-						const UUID u = session_.assetDb().findUuidByPath(norm);
-						if (u.isValid())
-							uuidTexCache_.erase(u);
+						assetManager_.invalidateTexture(norm);
 					}
 					else if (type == AssetType::SCRIPT)
 					{
@@ -171,6 +166,8 @@ int EditorApp::run(int argc, char **argv)
 
 			if (session_.playState() == PlayState::PLAYING)
 				session_.stepSimulation(dt);
+			else
+				session_.scene().updateWorldTransforms();
 
 			ImGui_ImplGlfw_NewFrame();
 			ImGui::NewFrame();
@@ -270,10 +267,7 @@ int EditorApp::run(int argc, char **argv)
 
 		rhi_.waitIdle();
 		tilemapCache_.clear();
-		uuidTexCache_.clear();
-		hintTexCache_.clear();
-		textureCache_.clear();
-		uploadCmd_ = nullptr;
+		assetManager_.shutdown();
 		defaultFont_.reset();
 		screenshotRT_ = RenderTarget2D();
 		imguiBackend_.shutdown();
@@ -376,65 +370,9 @@ void EditorApp::ensureViewportRenderTargets(uint32 w, uint32 h)
 	pipeline_.ensureSize(cw, ch, nvrhi::Format::RGBA8_UNORM);
 }
 
-Texture2D *EditorApp::loadTextureByPath(const std::string &vpath)
-{
-	if (vpath.empty())
-		return nullptr;
-	auto it = textureCache_.find(vpath);
-	if (it != textureCache_.end())
-		return it->second.get();
-
-	std::vector<uint8> bytes;
-	if (!session_.vfs().readBytes(vpath, bytes))
-	{
-		textureCache_[vpath] = nullptr;
-		return nullptr;
-	}
-	auto tex = std::make_unique<Texture2D>();
-	if (!tex->loadFromMemory(rhi_.device(), uploadCmd_.Get(), bytes.data(), bytes.size(), TextureFilter::NEAREST, vpath))
-	{
-		textureCache_[vpath] = nullptr;
-		return nullptr;
-	}
-	auto *raw = tex.get();
-	textureCache_[vpath] = std::move(tex);
-	return raw;
-}
-
 ResolvedSpriteTextures EditorApp::resolveEditorTexture(const AssetRef &albedoRef, const AssetRef &normalRef)
 {
-	ResolvedSpriteTextures out;
-	auto fetch = [&](const AssetRef &ref) -> Texture2D * {
-		if (ref.uuid.isValid())
-		{
-			auto uit = uuidTexCache_.find(ref.uuid);
-			if (uit != uuidTexCache_.end())
-				return uit->second;
-			Texture2D *tex = loadTextureByPath(session_.assetDb().resolvePath(ref));
-			uuidTexCache_[ref.uuid] = tex;
-			return tex;
-		}
-		if (!ref.pathHint.empty())
-		{
-			auto hit = hintTexCache_.find(ref.pathHint);
-			if (hit != hintTexCache_.end())
-				return hit->second;
-			Texture2D *tex = loadTextureByPath(session_.assetDb().resolvePath(ref));
-			hintTexCache_[ref.pathHint] = tex;
-			return tex;
-		}
-		return nullptr;
-	};
-
-	if (auto *a = fetch(albedoRef))
-	{
-		out.albedo = a->handle();
-		out.sampler = a->sampler();
-		out.pixelSize = Vec2(static_cast<float>(a->width()), static_cast<float>(a->height()));
-	}
-	if (auto *n = fetch(normalRef))
-		out.normal = n->handle();
-	return out;
+	return assetManager_.resolveSpriteTextures(albedoRef, normalRef);
 }
 
 void EditorApp::submitEditorTilemaps()
@@ -443,6 +381,14 @@ void EditorApp::submitEditorTilemaps()
 	const Rectf camBounds = editorCamera_.worldBounds();
 	reg.each<TilemapComponent>([&](Entity ent, const TilemapComponent &tm) {
 		if (!tm.visible)
+			return;
+		if (const auto *tag = reg.tryGet<TagComponent>(ent))
+		{
+			if (!tag->active)
+				return;
+		}
+		const auto *wt = reg.tryGet<WorldTransform2DComponent>(ent);
+		if (wt && !wt->activeInHierarchy)
 			return;
 		const std::string vpath = session_.assetDb().resolvePath(tm.tilemap);
 		if (vpath.empty())
@@ -472,11 +418,11 @@ void EditorApp::submitEditorTilemaps()
 			return;
 
 		const auto *tr = reg.tryGet<Transform2DComponent>(ent);
-		const Vec2 mapOffset = tr ? tr->position : Vec2(0.0f);
+		const Vec2 mapOffset = wt ? wt->position : (reg.has<HierarchyComponent>(ent) ? session_.scene().computeWorldTransform(ent).position : (tr ? tr->position : Vec2(0.0f)));
 		const Rectf localBounds(camBounds.x - mapOffset.x, camBounds.y - mapOffset.y, camBounds.w, camBounds.h);
 		entry.streamer.update(localBounds, tm.activeRadiusChunks, tm.sortLayer, [&](const TilesetInfo &ts) -> ResolvedSpriteTextures {
 			ResolvedSpriteTextures res;
-			if (Texture2D *t = loadTextureByPath(VFS::normalizePath(ts.imagePath)))
+			if (Texture2D *t = assetManager_.getTextureByPath(VFS::normalizePath(ts.imagePath)))
 			{
 				res.albedo = t->handle();
 				res.sampler = t->sampler();
@@ -603,10 +549,31 @@ void EditorApp::drawViewportPanel()
 					const auto &reg = session_.scene().registry();
 					Entity picked = INVALID_ENTITY;
 					reg.each<Transform2DComponent>([&](Entity ent, const Transform2DComponent &tr) {
+						if (const auto *tag = reg.tryGet<TagComponent>(ent))
+						{
+							if (!tag->active)
+								return;
+						}
+						const auto *wt = reg.tryGet<WorldTransform2DComponent>(ent);
+						if (wt && !wt->activeInHierarchy)
+							return;
+
+						const Vec2 pos = wt ? wt->position : tr.position;
+						const float rotDeg = wt ? wt->rotationDeg : tr.rotationDeg;
+						const Vec2 scl = wt ? wt->scale : tr.scale;
+
 						Vec2 halfSize(24.0f, 24.0f);
 						if (const auto *spr = reg.tryGet<SpriteComponent>(ent))
 							halfSize = spr->size * 0.5f;
-						if (std::abs(worldClick.x - tr.position.x) <= halfSize.x && std::abs(worldClick.y - tr.position.y) <= halfSize.y)
+						halfSize.x *= std::max(0.05f, std::abs(scl.x));
+						halfSize.y *= std::max(0.05f, std::abs(scl.y));
+
+						const Vec2 delta = worldClick - pos;
+						const float rad = -rotDeg * DEG_TO_RAD;
+						const float c = std::cos(rad);
+						const float s = std::sin(rad);
+						const Vec2 localHit(delta.x * c - delta.y * s, delta.x * s + delta.y * c);
+						if (std::abs(localHit.x) <= halfSize.x && std::abs(localHit.y) <= halfSize.y)
 							picked = ent;
 					});
 					if (picked.isValid())

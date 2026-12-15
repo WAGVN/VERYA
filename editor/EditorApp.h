@@ -2,6 +2,7 @@
 #define CLASS_VERYA_EDITOR_APP
 
 #include "ImGuiNvrhiBackend.h"
+#include <verya/assets/AssetManager.h>
 #include <verya/core/Time.h>
 #include <verya/editor/EditorSession.h>
 #include <verya/graphics/Camera2D.h>
@@ -40,7 +41,6 @@ class EditorApp
 	void applyEditorTheme();
 	void setupDefaultDockLayout(uint32 dockspaceId);
 	void ensureViewportRenderTargets(uint32 w, uint32 h);
-	Texture2D *loadTextureByPath(const std::string &vpath);
 	ResolvedSpriteTextures resolveEditorTexture(const AssetRef &albedoRef, const AssetRef &normalRef);
 	void submitEditorTilemaps();
 
@@ -58,12 +58,8 @@ class EditorApp
 	VulkanContext rhi_;
 	ImGuiNvrhiBackend imguiBackend_;
 	RenderPipeline2D pipeline_;
+	AssetManager assetManager_;
 	std::unique_ptr<SDFFont> defaultFont_;
-	nvrhi::CommandListHandle uploadCmd_;
-
-	std::unordered_map<std::string, std::unique_ptr<Texture2D>> textureCache_;
-	std::unordered_map<UUID, Texture2D *> uuidTexCache_;
-	std::unordered_map<std::string, Texture2D *> hintTexCache_;
 	std::unordered_map<uint64, CachedTilemap> tilemapCache_;
 
 	RenderTarget2D screenshotRT_;

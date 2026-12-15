@@ -30,9 +30,16 @@ void ParallaxSystem::submit(const Scene &scene, const Camera2D &camera, Renderer
 			if (!tag->active)
 				return;
 		}
+		const auto *wt = reg.tryGet<WorldTransform2DComponent>(entity);
+		if (wt && !wt->activeInHierarchy)
+			return;
 
 		Vec2 entityOffset(0.0f, 0.0f);
-		if (const auto *tr = reg.tryGet<Transform2DComponent>(entity))
+		if (wt)
+			entityOffset = wt->position;
+		else if (reg.has<HierarchyComponent>(entity))
+			entityOffset = scene.computeWorldTransform(entity).position;
+		else if (const auto *tr = reg.tryGet<Transform2DComponent>(entity))
 			entityOffset = tr->position;
 
 		ResolvedSpriteTextures tex;

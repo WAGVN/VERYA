@@ -93,6 +93,9 @@ Entity Prefab::instantiateFromString(Scene &scene, const std::string &jsonText, 
 			if (!created.isValid())
 				continue;
 
+			if (const auto *tag = scene.registry().tryGet<TagComponent>(created))
+				scene.indexEntityUuid(created, tag->uuid);
+
 			if (!rootEntity.isValid())
 				rootEntity = created;
 

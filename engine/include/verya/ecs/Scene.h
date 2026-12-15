@@ -111,6 +111,7 @@ class Scene
 	LightingEnvironment lighting_;
 	PostProcessSettings postProcess_;
 	std::unordered_map<UUID, Entity> uuidIndex_;
+	std::vector<uint8> transformVisitState_;
 };
 
 }

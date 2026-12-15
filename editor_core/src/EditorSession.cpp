@@ -689,7 +689,9 @@ void EditorSession::stepSimulation(float dt)
 		play();
 
 	clock_.tick();
+	scene_.updateWorldTransforms();
 	physics_.step(scene_, dt);
+	scene_.updateWorldTransforms();
 	lua_.fixedUpdate(dt);
 	PseudoHeightSystem::update(scene_, dt);
 	ParallaxSystem::update(scene_, dt);
@@ -698,6 +700,7 @@ void EditorSession::stepSimulation(float dt)
 	});
 	particles_.update(scene_, dt);
 	lua_.update(dt);
+	scene_.updateWorldTransforms();
 	audio_.update(&scene_, dt);
 }
 

@@ -325,12 +325,42 @@ void Shadow2DSystem::renderOccluderMask(
 			if (occWt && !occWt->activeInHierarchy)
 				return;
 			const auto *occTr = reg.tryGet<Transform2DComponent>(occEnt);
-			const Vec2 offset = occWt ? occWt->position : (reg.has<HierarchyComponent>(occEnt) ? scene.computeWorldTransform(occEnt).position : (occTr ? occTr->position : Vec2(0.0f)));
+			Vec2 offset(0.0f);
+			float rotDeg = 0.0f;
+			Vec2 scl(1.0f, 1.0f);
+			if (occWt)
+			{
+				offset = occWt->position;
+				rotDeg = occWt->rotationDeg;
+				scl = occWt->scale;
+			}
+			else if (reg.has<HierarchyComponent>(occEnt))
+			{
+				const WorldTransform2DComponent comp = scene.computeWorldTransform(occEnt);
+				if (!comp.activeInHierarchy)
+					return;
+				offset = comp.position;
+				rotDeg = comp.rotationDeg;
+				scl = comp.scale;
+			}
+			else if (occTr)
+			{
+				offset = occTr->position;
+				rotDeg = occTr->rotationDeg;
+				scl = occTr->scale;
+			}
+
+			const float rad = rotDeg * DEG_TO_RAD;
+			const float cs = std::cos(rad);
+			const float sn = std::sin(rad);
 
 			impl_->scratchWorldPoly.clear();
 			impl_->scratchWorldPoly.reserve(occ.vertices.size());
 			for (const Vec2 &v : occ.vertices)
-				impl_->scratchWorldPoly.push_back(v + offset);
+			{
+				const Vec2 sv(v.x * scl.x, v.y * scl.y);
+				impl_->scratchWorldPoly.push_back(offset + Vec2(sv.x * cs - sv.y * sn, sv.x * sn + sv.y * cs));
+			}
 
 			projectOccluderGeometry(impl_->scratchWorldPoly, lightPos, light.radius * 1.5f, impl_->scratchTriPositions);
 		});

@@ -183,7 +183,26 @@ void Lighting2DPass::render(
 		if (wt && !wt->activeInHierarchy)
 			return;
 		const auto *tr = reg.tryGet<Transform2DComponent>(entity);
-		const Vec2 pos = wt ? wt->position : (reg.has<HierarchyComponent>(entity) ? scene.computeWorldTransform(entity).position : (tr ? tr->position : Vec2(0.0f)));
+		Vec2 pos(0.0f);
+		float rotDeg = 0.0f;
+		if (wt)
+		{
+			pos = wt->position;
+			rotDeg = wt->rotationDeg;
+		}
+		else if (reg.has<HierarchyComponent>(entity))
+		{
+			const WorldTransform2DComponent comp = scene.computeWorldTransform(entity);
+			if (!comp.activeInHierarchy)
+				return;
+			pos = comp.position;
+			rotDeg = comp.rotationDeg;
+		}
+		else if (tr)
+		{
+			pos = tr->position;
+			rotDeg = tr->rotationDeg;
+		}
 
 		// D3 Light frustum culling for point/spot lights
 		if (light.type != Light2DType::DIRECTIONAL)
@@ -195,7 +214,14 @@ void Lighting2DPass::render(
 		}
 
 		const float dirLen = glm::length(light.direction);
-		const Vec2 normDir = (dirLen > 0.0001f) ? (light.direction / dirLen) : Vec2(0.0f, -1.0f);
+		Vec2 normDir = (dirLen > 0.0001f) ? (light.direction / dirLen) : Vec2(0.0f, -1.0f);
+		if (std::abs(rotDeg) > 0.001f)
+		{
+			const float rad = rotDeg * DEG_TO_RAD;
+			const float cs = std::cos(rad);
+			const float sn = std::sin(rad);
+			normDir = Vec2(normDir.x * cs - normDir.y * sn, normDir.x * sn + normDir.y * cs);
+		}
 
 		LightGpuEntry &entry = ubo.lights[lightCount++];
 		entry.posRadiusType = Vec4(pos.x, pos.y, light.radius, static_cast<float>(light.type));

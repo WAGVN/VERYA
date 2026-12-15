@@ -1,4 +1,5 @@
 #include <verya/assets/AssetDatabase.h>
+#include <verya/assets/AssetManager.h>
 #include <verya/assets/PakArchive.h>
 #include <verya/assets/VFS.h>
 #include <verya/audio/AudioEngine.h>
@@ -227,75 +228,15 @@ int main(int argc, char **argv)
 				VERYA_LOG_WARN("Runtime", "No packaged or system SDF font available; UI text rendering will be skipped");
 		}
 
-		nvrhi::CommandListHandle uploadCmd = rhi.device()->createCommandList();
-		if (!uploadCmd)
+		verya::AssetManager assetManager;
+		if (!assetManager.initialize(rhi.device(), &vfs, &assetDb))
 		{
-			VERYA_LOG_FATAL("Runtime", "Failed to create texture upload command list");
+			VERYA_LOG_FATAL("Runtime", "Failed to initialize AssetManager");
 			exitCode = 1;
 		}
 
-		std::unordered_map<std::string, std::unique_ptr<verya::Texture2D>> textureCache;
-		std::unordered_map<verya::UUID, verya::Texture2D *> uuidTexCache;
-		std::unordered_map<std::string, verya::Texture2D *> hintTexCache;
-
-		auto loadByVirtualPath = [&](const std::string &vpath) -> verya::Texture2D * {
-			if (vpath.empty())
-				return nullptr;
-			auto it = textureCache.find(vpath);
-			if (it != textureCache.end())
-				return it->second.get();
-			std::vector<verya::uint8> bytes;
-			if (!vfs.readBytes(vpath, bytes))
-			{
-				textureCache[vpath] = nullptr;
-				return nullptr;
-			}
-			auto tex = std::make_unique<verya::Texture2D>();
-			if (!tex->loadFromMemory(rhi.device(), uploadCmd.Get(), bytes.data(), bytes.size(), verya::TextureFilter::NEAREST, vpath))
-			{
-				textureCache[vpath] = nullptr;
-				return nullptr;
-			}
-			auto *raw = tex.get();
-			textureCache[vpath] = std::move(tex);
-			return raw;
-		};
-
 		auto resolveTex = [&](const verya::AssetRef &albedoRef, const verya::AssetRef &normalRef) -> verya::ResolvedSpriteTextures {
-			verya::ResolvedSpriteTextures out;
-			auto fetch = [&](const verya::AssetRef &ref) -> verya::Texture2D * {
-				if (ref.uuid.isValid())
-				{
-					auto uit = uuidTexCache.find(ref.uuid);
-					if (uit != uuidTexCache.end())
-						return uit->second;
-					const std::string resolved = assetDb.resolvePath(ref);
-					verya::Texture2D *tex = loadByVirtualPath(resolved);
-					uuidTexCache[ref.uuid] = tex;
-					return tex;
-				}
-				if (!ref.pathHint.empty())
-				{
-					auto hit = hintTexCache.find(ref.pathHint);
-					if (hit != hintTexCache.end())
-						return hit->second;
-					const std::string resolved = assetDb.resolvePath(ref);
-					verya::Texture2D *tex = loadByVirtualPath(resolved);
-					hintTexCache[ref.pathHint] = tex;
-					return tex;
-				}
-				return nullptr;
-			};
-
-			if (auto *a = fetch(albedoRef))
-			{
-				out.albedo = a->handle();
-				out.sampler = a->sampler();
-				out.pixelSize = verya::Vec2(static_cast<float>(a->width()), static_cast<float>(a->height()));
-			}
-			if (auto *n = fetch(normalRef))
-				out.normal = n->handle();
-			return out;
+			return assetManager.resolveSpriteTextures(albedoRef, normalRef);
 		};
 
 		struct CachedTilemap
@@ -310,6 +251,14 @@ int main(int argc, char **argv)
 			const verya::Rectf camBounds = cam.worldBounds();
 			reg.each<verya::TilemapComponent>([&](verya::Entity ent, const verya::TilemapComponent &tm) {
 				if (!tm.visible)
+					return;
+				if (const auto *tag = reg.tryGet<verya::TagComponent>(ent))
+				{
+					if (!tag->active)
+						return;
+				}
+				const auto *wt = reg.tryGet<verya::WorldTransform2DComponent>(ent);
+				if (wt && !wt->activeInHierarchy)
 					return;
 				const std::string vpath = assetDb.resolvePath(tm.tilemap);
 				if (vpath.empty())
@@ -339,11 +288,11 @@ int main(int argc, char **argv)
 					return;
 
 				const auto *tr = reg.tryGet<verya::Transform2DComponent>(ent);
-				const verya::Vec2 mapOffset = tr ? tr->position : verya::Vec2(0.0f);
+				const verya::Vec2 mapOffset = wt ? wt->position : (reg.has<verya::HierarchyComponent>(ent) ? activeScene.computeWorldTransform(ent).position : (tr ? tr->position : verya::Vec2(0.0f)));
 				const verya::Rectf localBounds(camBounds.x - mapOffset.x, camBounds.y - mapOffset.y, camBounds.w, camBounds.h);
 				entry.streamer.update(localBounds, tm.activeRadiusChunks, tm.sortLayer, [&](const verya::TilesetInfo &ts) -> verya::ResolvedSpriteTextures {
 					verya::ResolvedSpriteTextures res;
-					if (verya::Texture2D *t = loadByVirtualPath(verya::VFS::normalizePath(ts.imagePath)))
+					if (verya::Texture2D *t = assetManager.getTextureByPath(verya::VFS::normalizePath(ts.imagePath)))
 					{
 						res.albedo = t->handle();
 						res.sampler = t->sampler();
@@ -368,6 +317,10 @@ int main(int argc, char **argv)
 			{
 				VERYA_LOG_FATAL("Runtime", "Failed to parse start scene JSON: ", startScenePath);
 				exitCode = 1;
+			}
+			else
+			{
+				scene.updateWorldTransforms();
 			}
 		}
 
@@ -416,7 +369,9 @@ int main(int argc, char **argv)
 				rhi.resizeSwapchain(window.framebufferWidth(), window.framebufferHeight());
 
 			fixedRunner.advance(dt, [&](float fixedDt) {
+				scene.updateWorldTransforms();
 				physics.step(scene, fixedDt);
+				scene.updateWorldTransforms();
 				lua.fixedUpdate(fixedDt);
 			});
 
@@ -430,6 +385,7 @@ int main(int argc, char **argv)
 				lua.dispatchUIEvent(ev);
 			});
 			lua.update(dt);
+			scene.updateWorldTransforms();
 			audio.update(&scene, dt);
 
 			if (!window.isMinimized() && rhi.beginFrame())
@@ -490,10 +446,7 @@ int main(int argc, char **argv)
 		lua.shutdown();
 		audio.shutdown();
 		tilemapCache.clear();
-		uuidTexCache.clear();
-		hintTexCache.clear();
-		textureCache.clear();
-		uploadCmd = nullptr;
+		assetManager.shutdown();
 		pipeline.shutdown();
 	}
 

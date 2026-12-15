@@ -12,33 +12,45 @@
                        |
                        v
               +-----------------+
-              | verya_editor_core|  (CommandBus, CliRunner, EditorLuaAPI, ProjectManager)
+              | verya_editor_core|  (CommandBus, CliRunner, EditorLuaAPI, EditorSession)
               +--------+--------+
                        |
                        v
 +-----------------+    |
-|  verya_runtime  +----+--->  +------------+
+|  verya_runtime  +----+--->  +------------+  <---  verya_bench (Headless GPU/CPU Bench)
 | (Standalone Exe)|           | verya_core |  (Static Library)
 +-----------------+           +------------+
-                                 |  Core, Math, Platform, RHI (NVRHI/Vulkan),
-                                 |  ECS, Assets/VFS/Pak, Graphics2D, Physics (Box2D),
-                                 |  Lua 5.4 Scripting, Audio (miniaudio), UI, Exporter
+                                 |  Core, Math, Platform/Paths, RHI (NVRHI/Vulkan),
+                                 |  Embedded SPIR-V (verya_shader_baker), ECS/WorldTransform2D,
+                                 |  AssetManager/VFS/PakArchive, RenderPipeline2D, Physics (Box2D),
+                                 |  Lua 5.4 Scripting, Audio (miniaudio), UI, GameExporter
 ```
 
-## Pure 2D Render Graph (Zero Depth Buffer)
+## Simulation & Transform Dataflow
 
-1. **Parallax & Background Pass**: Renders `ParallaxLayer` backgrounds with per-layer scroll factor and repeat mode.
-2. **Tilemap & Sprite MRT G-Buffer Pass**:
-   - Collects active visible chunks (`ChunkStreamer`), sprites, `PseudoHeight`-offset sprites, 9-slice sprites, ground shadow decals, and CPU particles.
-   - Sorts stably by 64-bit `SortKey` (`layer:16 | depth:16 | ySort:32`).
-   - Batches by `(albedoTexture, normalTexture, blendMode)` into `AlbedoRT` (RGBA16F) and `NormalRT` (RGBA8) with **no depth attachment**.
-3. **2D Shadow Mask Pass**: Projects `ShadowOccluder2D` segments away from active light sources into `ShadowMaskRT` (R8).
-4. **2D Lighting Composite Pass**: Fullscreen pass evaluating ambient color, optional lightmap, directional/point/spot lights against `NormalRT` and `ShadowMaskRT` into `LitSceneRT` (RGBA16F).
-5. **Post-Process Pass**: Tone mapping, color grading, vignette, screen shake, glitch/underwater filters -> `PostFXRT` (RGBA8).
-6. **Screen-Space UI & SDF/Bitmap CJK Text Pass**: Renders `UICanvas` widgets and `TextRenderer` into `PostFXRT` / Swapchain.
-7. **Editor Overlay (Editor Only)**: Renders `DebugDraw2D` gizmos and Dear ImGui docking panels over swapchain.
+- **Simulation Tick**: Fixed-step `FixedStepRunner` + `PhysicsWorld2D` -> `PseudoHeightSystem` -> `ParallaxSystem` -> `AnimationSystem` -> `ParticleSystem` -> `UISystem` -> `LuaEngine` -> `Scene::updateWorldTransforms()` -> `AudioEngine`.
+- `Scene::updateWorldTransforms()` maintains a reusable flat `transformVisitState_` table indexed by `Entity::index` (zero per-frame heap/hash allocations) and computes `WorldTransform2DComponent` (`position`, `rotationDeg`, `scale`, `activeInHierarchy`) across all alive entities, including transform-less hierarchy nodes.
 
-## `.vpak` Archive Binary Layout
+## Unified Pure-2D RenderPipeline2D (Zero Depth Buffer)
+
+Shared identically by `verya_runtime`, `verya_editor`, and `verya_bench`:
+
+1. **Parallax & Background Pass**: Renders `ParallaxLayer` backgrounds with per-layer scroll factor, repeat mode, and `WorldTransform2D` active/offset state.
+2. **Tilemap, Particle & Sprite MRT G-Buffer Pass**:
+   - Collects visible `ChunkStreamer` chunks, sprites (resolved via `AssetManager` respecting `.meta` import settings), `PseudoHeight`-elevated sprites, 9-slice sprites, ground shadows, and CPU particles.
+   - Stably sorts by 64-bit `SortKey` (`layer:16 | depth:16 | ySort:32`) and frustum-culls offscreen items.
+   - Batches by `(albedoTexture, normalTexture, blendMode)` into `AlbedoRT` (RGBA16F) and `NormalRT` (RGBA8) with **zero depth attachment**.
+3. **2D Shadow Mask Pass**: Projects transformed (`WorldTransform2D` position/rotation/scale) `ShadowOccluder2D` polygons away from frustum-culled light sources into `ShadowMaskRT` (**`R8_UNORM`**).
+4. **2D Lighting Composite Pass**: Fullscreen pass evaluating ambient color, optional `LightingEnvironment::lightmap`, and directional/point/spot lights against `NormalRT` and `ShadowMaskRT` into `LitSceneRT` (RGBA16F).
+5. **Post-Process Pass**: Tone mapping, color grading, vignette, screen shake, glitch/underwater filters -> `FinalRT` (RGBA8).
+6. **World-Space `Text2DComponent` Pass**: Frustum-culled, layer/Y-sorted SDF labels using reusable scratch buffers and in-place `R8_UNORM` glyph atlas updates.
+7. **Overlay Pass**: Screen-space `UISystem` HUD (`activeInHierarchy` aware) in Runtime, or `ImGui` viewport texture composition in Editor.
+- Viewport/swapchain resizes invoke `RenderPipeline2D::invalidateTargets()` across all 5 pass classes before recreating targets, preventing stale NVRHI descriptor/pipeline bindings.
+
+## `.vpak` Archive Binary Layout & Security
+
+- `VFS::exists`/`readBytes` reject `..` path-traversal segments, drive prefixes, and mount-root escapes cleanly.
+- `PakArchive::open` validates file size bounds, `tocOffset`, entry `count`, `pathLen`, and `dataOffset + compressedSize` before allocating or seeking.
 
 | Offset | Field | Description |
 |--------|-------|-------------|

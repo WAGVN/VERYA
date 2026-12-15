@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 #include "TestHelpers.h"
+#include <verya/assets/AssetManager.h>
 #include <verya/assets/PakArchive.h>
 #include <verya/assets/VFS.h>
 #include <verya/audio/AudioEngine.h>
@@ -12,11 +13,14 @@
 #include <verya/graphics/Animation.h>
 #include <verya/graphics/Camera2D.h>
 #include <verya/graphics/Font.h>
+#include <verya/graphics/ParticleSystem.h>
 #include <verya/graphics/RenderPipeline2D.h>
 #include <verya/physics/PhysicsWorld2D.h>
+#include <verya/platform/Input.h>
 #include <verya/rhi/Texture2D.h>
 #include <verya/rhi/VulkanContext.h>
 #include <verya/scripting/LuaEngine.h>
+#include <verya/ui/UISystem.h>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -415,6 +419,7 @@ TEST_CASE("M8 B1/B4a/D4/D7 - Unified RenderPipeline2D resize, world-space Text2D
 		};
 		for (const auto &sz : sizes)
 		{
+			scene.updateWorldTransforms();
 			pipeline.ensureSize(sz.first, sz.second);
 			CHECK(pipeline.shadowMaskRT().colorTexture()->getDesc().format == nvrhi::Format::R8_UNORM);
 			verya::Camera2D cam(sz.first, sz.second);
@@ -444,4 +449,256 @@ TEST_CASE("M8 B1/B4a/D4/D7 - Unified RenderPipeline2D resize, world-space Text2D
 
 	pipeline.shutdown();
 	rhi.shutdown();
+}
+
+TEST_CASE("M8.1 W2/B3r - Headless WorldTransform without render, transformless active propagation, each<A,B,C>, Prefab UUID index")
+{
+	verya::Scene scene("M81Ecs");
+	auto &reg = scene.registry();
+
+	const verya::Entity root = scene.createEntity("Root");
+	const verya::Entity uiNode = scene.createEntity("TransformlessChild", root);
+	reg.remove<verya::Transform2DComponent>(uiNode);
+	reg.emplace<verya::UIElementComponent>(uiNode).interactive = true;
+
+	reg.get<verya::Transform2DComponent>(root).position = verya::Vec2(50.0f, 25.0f);
+	reg.get<verya::TagComponent>(root).active = false;
+	// Must update cleanly without any Renderer/RenderPipeline2D present
+	scene.updateWorldTransforms();
+	REQUIRE(reg.has<verya::WorldTransform2DComponent>(uiNode));
+	CHECK_FALSE(reg.get<verya::WorldTransform2DComponent>(uiNode).activeInHierarchy);
+	CHECK(std::abs(reg.get<verya::WorldTransform2DComponent>(uiNode).position.x - 50.0f) < 1e-4f);
+
+	// Prefab instantiateFromString immediately indexes UUIDs for O(1) lookup
+	const verya::Entity templateRoot = scene.createEntity("Template");
+	const verya::Entity templateChild = scene.createEntity("Sub", templateRoot);
+	reg.emplace<verya::SpriteComponent>(templateChild);
+	const std::string prefabText = verya::Prefab::serializeSubtreeToString(scene, templateRoot);
+
+	const verya::Entity inst = verya::Prefab::instantiateFromString(scene, prefabText);
+	REQUIRE(inst.isValid());
+	const verya::UUID instUuid = reg.get<verya::TagComponent>(inst).uuid;
+	CHECK(scene.findByUUID(instUuid) == inst);
+
+	// 3-component each<A, B, C> mutable & const
+	reg.emplace<verya::Light2DComponent>(templateChild);
+	int countMut = 0;
+	reg.each<verya::Transform2DComponent, verya::SpriteComponent, verya::Light2DComponent>(
+	    [&](verya::Entity e, verya::Transform2DComponent &, verya::SpriteComponent &, verya::Light2DComponent &) {
+		    CHECK(e == templateChild);
+		    ++countMut;
+	    });
+	CHECK(countMut == 1);
+
+	const verya::Registry &creg = reg;
+	int countConst = 0;
+	creg.each<verya::Transform2DComponent, verya::SpriteComponent, verya::Light2DComponent>(
+	    [&](verya::Entity e, const verya::Transform2DComponent &, const verya::SpriteComponent &, const verya::Light2DComponent &) {
+		    CHECK(e == templateChild);
+		    ++countConst;
+	    });
+	CHECK(countConst == 1);
+}
+
+TEST_CASE("M8.1 W3/W4 - Physics world-space hierarchy, polygon vertex value mutation, Particles/UI/Lua scale")
+{
+	verya::Scene scene("M81Consumers");
+	auto &reg = scene.registry();
+
+	// Parented Static collider moves with parent
+	const verya::Entity carrier = scene.createEntity("Carrier");
+	reg.get<verya::Transform2DComponent>(carrier).position = verya::Vec2(200.0f, 100.0f);
+	const verya::Entity childWall = scene.createEntity("ChildWall", carrier);
+	reg.get<verya::Transform2DComponent>(childWall).position = verya::Vec2(50.0f, 0.0f);
+	reg.emplace<verya::RigidBody2DComponent>(childWall).bodyType = verya::BodyType2D::STATIC;
+	auto &pcol = reg.emplace<verya::Collider2DComponent>(childWall);
+	pcol.shape = verya::ColliderShape2D::POLYGON;
+	pcol.vertices = {
+		verya::Vec2(-10.0f, -10.0f),
+		verya::Vec2(10.0f, -10.0f),
+		verya::Vec2(0.0f, 10.0f)
+	};
+
+	verya::PhysicsWorld2D physics;
+	scene.updateWorldTransforms();
+	physics.step(scene, 1.0f / 60.0f);
+
+	// Hit at (250, 100) via parent (200,100) + local (50,0)
+	auto hits = physics.overlapAABB(verya::Rectf(245.0f, 95.0f, 10.0f, 10.0f));
+	REQUIRE(hits.size() == 1);
+	CHECK(hits[0] == childWall);
+
+	// Mutate SAME number of polygon vertices (shift right by +100px) and verify fixture rebuilds!
+	auto &colMut = reg.get<verya::Collider2DComponent>(childWall);
+	colMut.vertices = {
+		verya::Vec2(90.0f, -10.0f),
+		verya::Vec2(110.0f, -10.0f),
+		verya::Vec2(100.0f, 10.0f)
+	};
+	physics.step(scene, 1.0f / 60.0f);
+	CHECK(physics.overlapAABB(verya::Rectf(245.0f, 95.0f, 10.0f, 10.0f)).empty());
+	auto shiftedHits = physics.overlapAABB(verya::Rectf(345.0f, 95.0f, 10.0f, 10.0f));
+	REQUIRE(shiftedHits.size() == 1);
+	CHECK(shiftedHits[0] == childWall);
+
+	// Inactive parent suppresses ParticleSystem emission
+	const verya::Entity emEnt = scene.createEntity("Emitter", carrier);
+	auto &em = reg.emplace<verya::ParticleEmitterComponent>(emEnt);
+	em.burstCount = 5;
+	em.rate = 0.0f;
+	reg.get<verya::TagComponent>(carrier).active = false;
+	scene.updateWorldTransforms();
+
+	verya::ParticleSystem particles;
+	particles.update(scene, 0.016f);
+	CHECK(particles.totalActiveParticles() == 0);
+
+	// Re-activate parent -> emits at world position (200, 100)
+	reg.get<verya::TagComponent>(carrier).active = true;
+	scene.updateWorldTransforms();
+	particles.update(scene, 0.016f);
+	CHECK(particles.totalActiveParticles() == 5);
+
+	// UISystem respects activeInHierarchy
+	const verya::Entity uiGroup = scene.createEntity("HudGroup");
+	reg.get<verya::TagComponent>(uiGroup).active = false;
+	const verya::Entity btn = scene.createEntity("HiddenBtn", uiGroup);
+	auto &uel = reg.emplace<verya::UIElementComponent>(btn);
+	uel.widgetType = verya::UIWidgetType::BUTTON;
+	uel.position = verya::Vec2(0.0f, 0.0f);
+	uel.size = verya::Vec2(500.0f, 500.0f);
+	uel.interactive = true;
+	scene.updateWorldTransforms();
+	verya::Input inp;
+	verya::UISystem ui;
+	const auto uiEvents = ui.update(scene, inp, 1280, 720);
+	CHECK(uiEvents.empty());
+
+	// Lua getWorldScale
+	reg.get<verya::Transform2DComponent>(carrier).scale = verya::Vec2(2.0f, 3.0f);
+	reg.get<verya::Transform2DComponent>(emEnt).scale = verya::Vec2(0.5f, 4.0f);
+	verya::LuaEngine lua;
+	REQUIRE(lua.initialize());
+	lua.bindSubsystems(&scene, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+	const std::string checkScaleCode =
+	    "local sx, sy = verya.transform.getWorldScale(" + std::to_string(emEnt.raw()) + ")\n" "assert(math.abs(sx - 1.0) < 0.001 and math.abs(sy - 12.0) < 0.001)";
+	REQUIRE(lua.executeString(checkScaleCode, "scale_check.lua"));
+	lua.shutdown();
+}
+
+TEST_CASE("M8.1 C1/W5 - AssetManager .meta filter importSettings, RenderPipeline2D lightmap & 50x resize soak")
+{
+	verya::VulkanContext rhi;
+	verya::VulkanContextDesc desc;
+	desc.headless = true;
+	desc.enableValidation = true;
+	desc.appName = "VeryaM81GpuTest";
+	if (!verya_test::requireGpuOrSkip(rhi, desc, "M8.1 AssetManager & RenderPipeline2D Soak"))
+		return;
+
+	const std::filesystem::path dir = makeTempTestDir("asset_mgr");
+	std::filesystem::create_directories(dir / "assets");
+
+	// Minimal valid 22-byte uncompressed 1x1 32-bit TGA (white pixel)
+	const std::vector<verya::uint8> tgaWhite = {
+		0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 32, 8, 255, 255, 255, 255
+	};
+	{
+		std::ofstream out(dir / "assets/lin.tga", std::ios::binary);
+		out.write(reinterpret_cast<const char *>(tgaWhite.data()), static_cast<std::streamsize>(tgaWhite.size()));
+	}
+	{
+		std::ofstream metaOut(dir / "assets/lin.tga.meta");
+		metaOut << R"({ "formatVersion": 1, "uuid": "11111111-1111-1111-1111-111111111111", "type": "texture", "importSettings": { "filter": "linear", "srgb": true } })";
+	}
+
+	verya::VFS vfs;
+	vfs.mount(std::make_unique<verya::DirectoryMount>(dir.string()));
+	verya::AssetDatabase db;
+	db.scanDirectory(dir.string());
+
+	{
+		verya::AssetManager mgr;
+		REQUIRE(mgr.initialize(rhi.device(), &vfs, &db));
+		verya::AssetRef linRef;
+		linRef.pathHint = "assets/lin.tga";
+		verya::Texture2D *tex = mgr.getTexture(linRef);
+		REQUIRE(tex != nullptr);
+		CHECK(tex->sampler()->getDesc().minFilter == true); // Linear honored from .meta!
+		CHECK(mgr.cachedTextureCount() == 1);
+		rhi.waitIdle();
+		mgr.invalidateTexture("assets/lin.tga");
+		CHECK(mgr.cachedTextureCount() == 0);
+		mgr.shutdown();
+
+		verya::RenderPipeline2D pipeline;
+		REQUIRE(pipeline.initialize(rhi.device(), rhi.commandList()));
+
+		verya::Texture2D redLightmap;
+		redLightmap.createSolidColor(rhi.device(), rhi.commandList(), 255, 0, 0, 255, "M81Lightmap");
+		verya::Texture2D whiteSprite;
+		whiteSprite.createSolidColor(rhi.device(), rhi.commandList(), 255, 255, 255, 255, "M81White");
+
+		verya::Scene scene("M81Lightmap");
+		const verya::Entity s = scene.createEntity("S");
+		scene.registry().emplace<verya::SpriteComponent>(s).size = verya::Vec2(400.0f, 400.0f);
+		scene.updateWorldTransforms();
+
+		verya::RenderFrameCallbacks cbs;
+		cbs.resolveTexture = [&](const verya::AssetRef &, const verya::AssetRef &) {
+			verya::ResolvedSpriteTextures r;
+			r.albedo = whiteSprite.handle();
+			r.sampler = whiteSprite.sampler();
+			r.pixelSize = verya::Vec2(400.0f, 400.0f);
+			return r;
+		};
+		cbs.lightmapTexture = redLightmap.handle();
+
+		// 50 consecutive viewport resize iterations verifying zero Vulkan/NVRHI validation errors
+		for (int i = 0; i < 50; ++i)
+		{
+			const verya::uint32 w = 480u + static_cast<verya::uint32>((i % 7) * 80);
+			const verya::uint32 h = 320u + static_cast<verya::uint32>((i % 5) * 60);
+			pipeline.ensureSize(w, h);
+			verya::Camera2D cam(w, h);
+			rhi.commandList()->open();
+			pipeline.renderFrame(rhi.device(), rhi.commandList(), scene, cam, 1.0f / 60.0f, 0.1f, cbs);
+			rhi.commandList()->close();
+			rhi.device()->executeCommandList(rhi.commandList());
+			rhi.waitIdle();
+		}
+		CHECK(rhi.validationErrorCount() == 0);
+
+		// Final frame rendered cleanly (red lightmap active over white sprite -> R significantly exceeds G/B)
+		pipeline.ensureSize(320, 240);
+		verya::Camera2D cam(320, 240);
+		rhi.commandList()->open();
+		pipeline.renderFrame(rhi.device(), rhi.commandList(), scene, cam, 1.0f / 60.0f, 0.1f, cbs);
+		rhi.commandList()->close();
+		rhi.device()->executeCommandList(rhi.commandList());
+		rhi.waitIdle();
+
+		nvrhi::StagingTextureHandle stg = rhi.device()->createStagingTexture(pipeline.finalRT().colorTexture()->getDesc(), nvrhi::CpuAccessMode::Read);
+		REQUIRE(stg != nullptr);
+		rhi.commandList()->open();
+		rhi.commandList()->copyTexture(stg, nvrhi::TextureSlice(), pipeline.finalRT().colorTexture(), nvrhi::TextureSlice());
+		rhi.commandList()->close();
+		rhi.device()->executeCommandList(rhi.commandList());
+		rhi.waitIdle();
+
+		size_t rowPitch = 0;
+		const auto *mapped = static_cast<const verya::uint8 *>(rhi.device()->mapStagingTexture(stg, nvrhi::TextureSlice(), nvrhi::CpuAccessMode::Read, &rowPitch));
+		REQUIRE(mapped != nullptr);
+		const verya::uint8 *px = mapped + (120 * rowPitch) + (160 * 4);
+		CHECK(px[0] > px[1] + 50);
+		CHECK(px[0] > px[2] + 50);
+		rhi.device()->unmapStagingTexture(stg);
+
+		pipeline.shutdown();
+	}
+
+	rhi.shutdown();
+
+	std::error_code ec;
+	std::filesystem::remove_all(dir, ec);
 }

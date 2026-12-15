@@ -65,12 +65,17 @@ struct PhysicsBodyRecord
 {
 	b2Body *body = nullptr;
 	BodyType2D bodyType = BodyType2D::DYNAMIC;
+	bool fixedRotation = true;
+	float linearDamping = 4.0f;
+	float angularDamping = 0.5f;
+	float gravityScale = 0.0f;
+	bool bullet = false;
 	bool hasCollider = false;
 	ColliderShape2D shape = ColliderShape2D::BOX;
 	Vec2 halfExtents{ 24.0f, 24.0f };
 	float radius = 24.0f;
 	Vec2 offset{ 0.0f, 0.0f };
-	size_t vertexCount = 0;
+	std::vector<Vec2> vertices;
 	float density = 1.0f;
 	float friction = 0.3f;
 	float restitution = 0.0f;
@@ -150,7 +155,7 @@ void recordColliderState(PhysicsBodyRecord &rec, const Collider2DComponent *col)
 	if (!col)
 	{
 		rec.hasCollider = false;
-		rec.vertexCount = 0;
+		rec.vertices.clear();
 		return;
 	}
 	rec.hasCollider = true;
@@ -158,7 +163,7 @@ void recordColliderState(PhysicsBodyRecord &rec, const Collider2DComponent *col)
 	rec.halfExtents = col->halfExtents;
 	rec.radius = col->radius;
 	rec.offset = col->offset;
-	rec.vertexCount = col->vertices.size();
+	rec.vertices = col->vertices;
 	rec.density = col->density;
 	rec.friction = col->friction;
 	rec.restitution = col->restitution;
@@ -167,13 +172,85 @@ void recordColliderState(PhysicsBodyRecord &rec, const Collider2DComponent *col)
 	rec.maskBits = col->maskBits;
 }
 
+bool verticesEqual(const std::vector<Vec2> &a, const std::vector<Vec2> &b)
+{
+	if (a.size() != b.size())
+		return false;
+	for (size_t i = 0; i < a.size(); ++i)
+	{
+		if (std::abs(a[i].x - b[i].x) > 1e-4f || std::abs(a[i].y - b[i].y) > 1e-4f)
+			return false;
+	}
+	return true;
+}
+
 bool colliderChanged(const PhysicsBodyRecord &rec, const Collider2DComponent *col)
 {
 	if (rec.hasCollider != (col != nullptr))
 		return true;
 	if (!col)
 		return false;
-	return rec.shape != col->shape || rec.halfExtents != col->halfExtents || std::abs(rec.radius - col->radius) > 1e-4f || rec.offset != col->offset || rec.vertexCount != col->vertices.size() || std::abs(rec.density - col->density) > 1e-4f || std::abs(rec.friction - col->friction) > 1e-4f || std::abs(rec.restitution - col->restitution) > 1e-4f || rec.isSensor != col->isSensor || rec.categoryBits != col->categoryBits || rec.maskBits != col->maskBits;
+	return rec.shape != col->shape || rec.halfExtents != col->halfExtents || std::abs(rec.radius - col->radius) > 1e-4f || rec.offset != col->offset || !verticesEqual(rec.vertices, col->vertices) || std::abs(rec.density - col->density) > 1e-4f || std::abs(rec.friction - col->friction) > 1e-4f || std::abs(rec.restitution - col->restitution) > 1e-4f || rec.isSensor != col->isSensor || rec.categoryBits != col->categoryBits || rec.maskBits != col->maskBits;
+}
+
+void syncBodyProperties(PhysicsBodyRecord &rec, const RigidBody2DComponent &rb)
+{
+	if (rec.bodyType != rb.bodyType)
+	{
+		rec.body->SetType(toBox2DBodyType(rb.bodyType));
+		rec.bodyType = rb.bodyType;
+	}
+	if (rec.fixedRotation != rb.fixedRotation)
+	{
+		rec.body->SetFixedRotation(rb.fixedRotation);
+		rec.fixedRotation = rb.fixedRotation;
+	}
+	if (std::abs(rec.linearDamping - rb.linearDamping) > 1e-4f)
+	{
+		rec.body->SetLinearDamping(rb.linearDamping);
+		rec.linearDamping = rb.linearDamping;
+	}
+	if (std::abs(rec.angularDamping - rb.angularDamping) > 1e-4f)
+	{
+		rec.body->SetAngularDamping(rb.angularDamping);
+		rec.angularDamping = rb.angularDamping;
+	}
+	if (std::abs(rec.gravityScale - rb.gravityScale) > 1e-4f)
+	{
+		rec.body->SetGravityScale(rb.gravityScale);
+		rec.gravityScale = rb.gravityScale;
+	}
+	if (rec.bullet != rb.bullet)
+	{
+		rec.body->SetBullet(rb.bullet);
+		rec.bullet = rb.bullet;
+	}
+}
+
+void resolveEntityWorldPose(const Scene &scene, Entity entity, Vec2 &outPos, float &outRotDeg)
+{
+	const Registry &reg = scene.registry();
+	if (const auto *wt = reg.tryGet<WorldTransform2DComponent>(entity))
+	{
+		outPos = wt->position;
+		outRotDeg = wt->rotationDeg;
+		return;
+	}
+	if (reg.has<HierarchyComponent>(entity))
+	{
+		const WorldTransform2DComponent comp = scene.computeWorldTransform(entity);
+		outPos = comp.position;
+		outRotDeg = comp.rotationDeg;
+		return;
+	}
+	if (const auto *tr = reg.tryGet<Transform2DComponent>(entity))
+	{
+		outPos = tr->position;
+		outRotDeg = tr->rotationDeg;
+		return;
+	}
+	outPos = Vec2(0.0f);
+	outRotDeg = 0.0f;
 }
 
 }
@@ -228,22 +305,19 @@ void PhysicsWorld2D::step(Scene &scene, float fixedDt, int32 velocityIters, int3
 		}
 	}
 
-	// 2. Create or update Box2D bodies/fixtures & sync Static/Kinematic transforms (pure XY plane)
+	// 2. Create or update Box2D bodies/fixtures & sync Static/Kinematic world transforms (pure XY plane)
 	reg.each<RigidBody2DComponent>([&](Entity entity, const RigidBody2DComponent &rb) {
-		const auto *tr = reg.tryGet<Transform2DComponent>(entity);
-		const Vec2 pos = tr ? tr->position : Vec2(0.0f);
-		const float rotRad = tr ? (tr->rotationDeg * DEG_TO_RAD) : 0.0f;
+		Vec2 pos(0.0f);
+		float rotDeg = 0.0f;
+		resolveEntityWorldPose(scene, entity, pos, rotDeg);
+		const float rotRad = rotDeg * DEG_TO_RAD;
 		const auto *col = reg.tryGet<Collider2DComponent>(entity);
 
 		auto found = impl_->bodies.find(entity.raw());
 		if (found != impl_->bodies.end())
 		{
 			Impl::BodyRecord &rec = found->second;
-			if (rec.bodyType != rb.bodyType)
-			{
-				rec.body->SetType(toBox2DBodyType(rb.bodyType));
-				rec.bodyType = rb.bodyType;
-			}
+			syncBodyProperties(rec, rb);
 			if (rec.bodyType != BodyType2D::DYNAMIC)
 			{
 				const b2Vec2 curPos = rec.body->GetPosition();
@@ -280,15 +354,20 @@ void PhysicsWorld2D::step(Scene &scene, float fixedDt, int32 velocityIters, int3
 		Impl::BodyRecord rec;
 		rec.body = body;
 		rec.bodyType = rb.bodyType;
+		rec.fixedRotation = rb.fixedRotation;
+		rec.linearDamping = rb.linearDamping;
+		rec.angularDamping = rb.angularDamping;
+		rec.gravityScale = rb.gravityScale;
+		rec.bullet = rb.bullet;
 		recordColliderState(rec, col);
-		impl_->bodies[entity.raw()] = rec;
+		impl_->bodies[entity.raw()] = std::move(rec);
 	});
 
 	// 3. Step simulation
 	if (fixedDt > 0.0f)
 		impl_->world.Step(fixedDt, velocityIters, positionIters);
 
-	// 4. Sync DYNAMIC Box2D XY positions back to Transform2DComponent (Static/Kinematic remain ECS-driven; PseudoHeight remains independent)
+	// 4. Sync DYNAMIC Box2D XY positions back to Transform2DComponent (convert from world back to parent-local if parented)
 	for (const auto &kv : impl_->bodies)
 	{
 		if (kv.second.bodyType != BodyType2D::DYNAMIC)
@@ -298,8 +377,37 @@ void PhysicsWorld2D::step(Scene &scene, float fixedDt, int32 velocityIters, int3
 		if (auto *tr = reg.tryGet<Transform2DComponent>(e))
 		{
 			const b2Vec2 p = kv.second.body->GetPosition();
-			tr->position = Vec2(p.x * ppm_, p.y * ppm_);
-			tr->rotationDeg = kv.second.body->GetAngle() * RAD_TO_DEG;
+			const Vec2 worldPos(p.x * ppm_, p.y * ppm_);
+			const float worldRot = kv.second.body->GetAngle() * RAD_TO_DEG;
+
+			const auto *hier = reg.tryGet<HierarchyComponent>(e);
+			if (hier && hier->parent.isValid() && reg.isAlive(hier->parent))
+			{
+				const WorldTransform2DComponent parentWt = reg.has<WorldTransform2DComponent>(hier->parent)
+				    ? reg.get<WorldTransform2DComponent>(hier->parent)
+				    : scene.computeWorldTransform(hier->parent);
+				const Vec2 delta = worldPos - parentWt.position;
+				const float rad = -parentWt.rotationDeg * DEG_TO_RAD;
+				const float c = std::cos(rad);
+				const float s = std::sin(rad);
+				const float rx = delta.x * c - delta.y * s;
+				const float ry = delta.x * s + delta.y * c;
+				const float invSx = (std::abs(parentWt.scale.x) > 1e-5f) ? (1.0f / parentWt.scale.x) : 1.0f;
+				const float invSy = (std::abs(parentWt.scale.y) > 1e-5f) ? (1.0f / parentWt.scale.y) : 1.0f;
+				tr->position = Vec2(rx * invSx, ry * invSy);
+				tr->rotationDeg = worldRot - parentWt.rotationDeg;
+			}
+			else
+			{
+				tr->position = worldPos;
+				tr->rotationDeg = worldRot;
+			}
+
+			if (auto *wt = reg.tryGet<WorldTransform2DComponent>(e))
+			{
+				wt->position = worldPos;
+				wt->rotationDeg = worldRot;
+			}
 		}
 	}
 

@@ -25,6 +25,7 @@ struct RenderFrameCallbacks
 	std::function<void(Renderer2D &)> submitExtraWorld;
 	std::function<void(nvrhi::ICommandList *, nvrhi::IFramebuffer *, Renderer2D &, TextRenderer &, SDFFont *)> renderOverlay;
 	SDFFont *defaultFont = nullptr;
+	nvrhi::ITexture *lightmapTexture = nullptr;
 	Color clearColor{ 0.08f, 0.10f, 0.14f, 1.0f };
 	float shadowStrength = 0.75f;
 };
@@ -92,6 +93,19 @@ class RenderPipeline2D
 	RenderTarget2D litRT_;
 	RenderTarget2D finalRT_;
 	nvrhi::Format finalFormat_ = nvrhi::Format::RGBA8_UNORM;
+
+	struct WorldTextItem
+	{
+		SortKey sortKey;
+		std::string text;
+		Vec2 pos;
+		float fontSize = 24.0f;
+		Color color;
+		Color outlineColor;
+		float outlineWidth = 0.0f;
+		float maxWidth = 0.0f;
+	};
+	std::vector<WorldTextItem> worldTextScratch_;
 };
 
 }

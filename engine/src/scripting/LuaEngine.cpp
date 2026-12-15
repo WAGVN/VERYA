@@ -336,6 +336,16 @@ int l_trGetWorldRot(lua_State *L)
 	lua_pushnumber(L, wt.rotationDeg);
 	return 1;
 }
+int l_trGetWorldScale(lua_State *L)
+{
+	auto *b = getBridge(L);
+	if (!b || !b->scene)
+		return 0;
+	const WorldTransform2DComponent wt = b->scene->computeWorldTransform(entityFromArg(L, 1));
+	lua_pushnumber(L, wt.scale.x);
+	lua_pushnumber(L, wt.scale.y);
+	return 2;
+}
 
 // ---- verya.pseudoHeight ----
 int l_phGet(lua_State *L)
@@ -930,13 +940,14 @@ bool LuaEngine::initialize()
 		{ nullptr,             nullptr                   }
 	};
 	static const luaL_Reg trFuncs[] = {
-		{ "getPosition",      l_trGetPos      },
-		{ "setPosition",      l_trSetPos      },
-		{ "setRotation",      l_trSetRot      },
-		{ "setScale",         l_trSetScale    },
-		{ "getWorldPosition", l_trGetWorldPos },
-		{ "getWorldRotation", l_trGetWorldRot },
-		{ nullptr,            nullptr         }
+		{ "getPosition",      l_trGetPos        },
+		{ "setPosition",      l_trSetPos        },
+		{ "setRotation",      l_trSetRot        },
+		{ "setScale",         l_trSetScale      },
+		{ "getWorldPosition", l_trGetWorldPos   },
+		{ "getWorldRotation", l_trGetWorldRot   },
+		{ "getWorldScale",    l_trGetWorldScale },
+		{ nullptr,            nullptr           }
 	};
 	static const luaL_Reg phFuncs[] = {
 		{ "get",   l_phGet },

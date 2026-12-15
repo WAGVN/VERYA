@@ -18,8 +18,11 @@ void ParticleSystem::triggerBurst(const Scene &scene, Entity entity, uint32 coun
 	const auto *em = scene.registry().tryGet<ParticleEmitterComponent>(entity);
 	if (!em)
 		return;
+	const auto *wt = scene.registry().tryGet<WorldTransform2DComponent>(entity);
+	if (wt && !wt->activeInHierarchy)
+		return;
 	const auto *tr = scene.registry().tryGet<Transform2DComponent>(entity);
-	const Vec2 origin = tr ? tr->position : Vec2(0.0f);
+	const Vec2 origin = wt ? wt->position : (scene.registry().has<HierarchyComponent>(entity) ? scene.computeWorldTransform(entity).position : (tr ? tr->position : Vec2(0.0f)));
 
 	auto &st = states_[entity.raw()];
 	if (!st.seeded)
@@ -50,19 +53,25 @@ void ParticleSystem::update(const Scene &scene, float dt)
 	}
 
 	reg.each<ParticleEmitterComponent>([&](Entity entity, const ParticleEmitterComponent &em) {
+		if (const auto *tag = reg.tryGet<TagComponent>(entity))
+		{
+			if (!tag->active)
+				return;
+		}
+		const auto *wt = reg.tryGet<WorldTransform2DComponent>(entity);
+		if (wt && !wt->activeInHierarchy)
+			return;
+		const auto *tr = reg.tryGet<Transform2DComponent>(entity);
+		const Vec2 origin = wt ? wt->position : (reg.has<HierarchyComponent>(entity) ? scene.computeWorldTransform(entity).position : (tr ? tr->position : Vec2(0.0f)));
+
 		auto &st = states_[entity.raw()];
 		if (!st.seeded)
 		{
 			st.rng.reseed(em.seed);
 			st.seeded = true;
-			const auto *tr = reg.tryGet<Transform2DComponent>(entity);
-			const Vec2 origin = tr ? tr->position : Vec2(0.0f);
 			for (uint32 i = 0; i < em.burstCount; ++i)
 				spawnParticle(st, em, origin);
 		}
-
-		const auto *tr = reg.tryGet<Transform2DComponent>(entity);
-		const Vec2 origin = tr ? tr->position : Vec2(0.0f);
 
 		if (em.playing && em.rate > 0.0f)
 		{

@@ -159,9 +159,13 @@ bool Localization::loadFromVFS(const VFS &vfs, const std::string &baseDir)
 				std::transform(lowerPath.begin(), lowerPath.end(), lowerPath.begin(), [](unsigned char c) {
 					return static_cast<char>(std::tolower(c));
 				});
-				Language targetLang = Language::EN;
-				if (lowerPath.find("zh-cn") != std::string::npos || lowerPath.find("zh_cn") != std::string::npos || lowerPath.ends_with("/zh.json") || lowerPath == "zh.json")
-					targetLang = Language::ZH_CN;
+				const size_t slash = lowerPath.find_last_of('/');
+				const std::string fileName = (slash == std::string::npos) ? lowerPath : lowerPath.substr(slash + 1);
+				const bool isZhFile = (fileName == "zh.json" || fileName == "zh-cn.json" || fileName == "zh_cn.json");
+				const bool isEnFile = (fileName == "en.json" || fileName == "en-us.json" || fileName == "en_us.json");
+				if (!isZhFile && !isEnFile)
+					continue;
+				const Language targetLang = isZhFile ? Language::ZH_CN : Language::EN;
 
 				bool inserted = false;
 				for (auto it = doc.begin(); it != doc.end(); ++it)

@@ -250,13 +250,26 @@ WorldTransform2DComponent Scene::computeWorldTransform(Entity entity) const
 
 void Scene::updateWorldTransforms()
 {
-	// Ensure every entity with Transform2DComponent has a WorldTransform2DComponent updated top-down
-	std::unordered_map<uint64, uint8> state; // 1 = visiting, 2 = done
+	// Reusable flat scratch state table indexed by Entity::index() (zero per-frame hash allocations)
+	const auto &alive = registry_.aliveEntities();
+	if (alive.empty())
+		return;
+
+	uint32 maxIdx = 0;
+	for (Entity e : alive)
+	{
+		if (e.index > maxIdx)
+			maxIdx = e.index;
+	}
+	if (transformVisitState_.size() <= static_cast<size_t>(maxIdx))
+		transformVisitState_.resize(static_cast<size_t>(maxIdx) + 1, 0);
+	std::fill(transformVisitState_.begin(), transformVisitState_.begin() + static_cast<ptrdiff_t>(maxIdx) + 1, static_cast<uint8>(0));
+
 	auto resolve = [&](auto &self, Entity e) -> WorldTransform2DComponent {
-		if (!registry_.isAlive(e))
+		if (!registry_.isAlive(e) || e.index > maxIdx)
 			return WorldTransform2DComponent{};
 
-		auto &st = state[e.raw()];
+		uint8 &st = transformVisitState_[e.index];
 		if (st == 2)
 		{
 			if (const auto *wt = registry_.tryGet<WorldTransform2DComponent>(e))
@@ -277,9 +290,15 @@ void Scene::updateWorldTransforms()
 		const auto *tag = registry_.tryGet<TagComponent>(e);
 		const bool active = tag ? tag->active : true;
 
-		WorldTransform2DComponent computed = tr ? combineWorld(parentWorld, *tr, active) : WorldTransform2DComponent{};
-		if (!tr)
+		WorldTransform2DComponent computed = parentWorld;
+		if (tr)
+		{
+			computed = combineWorld(parentWorld, *tr, active);
+		}
+		else
+		{
 			computed.activeInHierarchy = parentWorld.activeInHierarchy && active;
+		}
 
 		if (auto *existing = registry_.tryGet<WorldTransform2DComponent>(e))
 			*existing = computed;
@@ -290,10 +309,8 @@ void Scene::updateWorldTransforms()
 		return computed;
 	};
 
-	// Collect entities first since emplace<WorldTransform2DComponent> is a separate pool (safe, non-invalidating)
-	registry_.each<Transform2DComponent>([&](Entity e, const Transform2DComponent &) {
+	for (Entity e : alive)
 		resolve(resolve, e);
-	});
 }
 
 void Scene::clear()

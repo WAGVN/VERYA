@@ -166,6 +166,110 @@ class Registry
 		}
 	}
 
+	template <typename A, typename B, typename C, typename Func>
+	void each(Func &&fn)
+	{
+		auto *poolA = findPool<A>();
+		auto *poolB = findPool<B>();
+		auto *poolC = findPool<C>();
+		if (!poolA || !poolB || !poolC)
+			return;
+		const size_t sA = poolA->size();
+		const size_t sB = poolB->size();
+		const size_t sC = poolC->size();
+		if (sA <= sB && sA <= sC)
+		{
+			const auto &ents = poolA->entities();
+			auto &compsA = poolA->components();
+			for (size_t i = 0; i < ents.size(); ++i)
+			{
+				if (B *compB = poolB->tryGet(ents[i]))
+				{
+					if (C *compC = poolC->tryGet(ents[i]))
+						fn(ents[i], compsA[i], *compB, *compC);
+				}
+			}
+		}
+		else if (sB <= sA && sB <= sC)
+		{
+			const auto &ents = poolB->entities();
+			auto &compsB = poolB->components();
+			for (size_t i = 0; i < ents.size(); ++i)
+			{
+				if (A *compA = poolA->tryGet(ents[i]))
+				{
+					if (C *compC = poolC->tryGet(ents[i]))
+						fn(ents[i], *compA, compsB[i], *compC);
+				}
+			}
+		}
+		else
+		{
+			const auto &ents = poolC->entities();
+			auto &compsC = poolC->components();
+			for (size_t i = 0; i < ents.size(); ++i)
+			{
+				if (A *compA = poolA->tryGet(ents[i]))
+				{
+					if (B *compB = poolB->tryGet(ents[i]))
+						fn(ents[i], *compA, *compB, compsC[i]);
+				}
+			}
+		}
+	}
+
+	template <typename A, typename B, typename C, typename Func>
+	void each(Func &&fn) const
+	{
+		const auto *poolA = findPool<A>();
+		const auto *poolB = findPool<B>();
+		const auto *poolC = findPool<C>();
+		if (!poolA || !poolB || !poolC)
+			return;
+		const size_t sA = poolA->size();
+		const size_t sB = poolB->size();
+		const size_t sC = poolC->size();
+		if (sA <= sB && sA <= sC)
+		{
+			const auto &ents = poolA->entities();
+			const auto &compsA = poolA->components();
+			for (size_t i = 0; i < ents.size(); ++i)
+			{
+				if (const B *compB = poolB->tryGet(ents[i]))
+				{
+					if (const C *compC = poolC->tryGet(ents[i]))
+						fn(ents[i], compsA[i], *compB, *compC);
+				}
+			}
+		}
+		else if (sB <= sA && sB <= sC)
+		{
+			const auto &ents = poolB->entities();
+			const auto &compsB = poolB->components();
+			for (size_t i = 0; i < ents.size(); ++i)
+			{
+				if (const A *compA = poolA->tryGet(ents[i]))
+				{
+					if (const C *compC = poolC->tryGet(ents[i]))
+						fn(ents[i], *compA, compsB[i], *compC);
+				}
+			}
+		}
+		else
+		{
+			const auto &ents = poolC->entities();
+			const auto &compsC = poolC->components();
+			for (size_t i = 0; i < ents.size(); ++i)
+			{
+				if (const A *compA = poolA->tryGet(ents[i]))
+				{
+					if (const B *compB = poolB->tryGet(ents[i]))
+						fn(ents[i], *compA, *compB, compsC[i]);
+				}
+			}
+		}
+	}
+
   private:
 	static uint32 nextComponentTypeId()
 	{
