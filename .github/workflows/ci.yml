@@ -1,0 +1,37 @@
+name: Verya CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  windows-build-and-test:
+    runs-on: windows-2022
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check clang-format
+        shell: pwsh
+        run: |
+          $cf = "C:\Program Files\LLVM\bin\clang-format.exe"
+          if (-not (Test-Path $cf)) {
+            $cf = (Get-ChildItem "C:\Program Files\Microsoft Visual Studio" -Recurse -Filter "clang-format.exe" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+          }
+          if ($cf) {
+            $files = Get-ChildItem -Path engine,editor_core,editor,cli,runtime,tests -Recurse -Include *.h,*.cpp | ForEach-Object { $_.FullName }
+            if ($files) {
+              & $cf --dry-run --Werror $files
+            }
+          }
+
+      - name: Configure CMake
+        run: cmake -B build -G "Visual Studio 17 2022" -A x64 -DVERYA_BUILD_TESTS=ON -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+
+      - name: Build Debug
+        run: cmake --build build --config Debug --parallel
+
+      - name: Run CTest
+        run: ctest --test-dir build -C Debug --output-on-failure

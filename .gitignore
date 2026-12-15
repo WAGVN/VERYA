@@ -1,0 +1,33 @@
+# Build directories
+build/
+build-*/
+out/
+dist/
+cmake-build-*/
+.vs/
+
+# Compiled binaries and artifacts
+*.exe
+*.dll
+*.lib
+*.pdb
+*.ilk
+*.exp
+*.obj
+*.o
+*.a
+*.spv
+*.vpak
+
+# Logs and crash dumps
+*.log
+verya_crash_*.log
+Testing/
+
+# Temporary / IDE files
+*.user
+*.suo
+.cache/
+compile_commands.json
+.DS_Store
+Thumbs.db
