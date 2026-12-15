@@ -1,5 +1,6 @@
 #include <verya/core/Log.h>
 #include <verya/core/Time.h>
+#include <verya/platform/Paths.h>
 #include <cstdio>
 #include <filesystem>
 
@@ -85,11 +86,16 @@ bool Log::setLogFile(const std::string &filePath)
 		return true;
 
 	std::error_code ec;
-	const std::filesystem::path parent = std::filesystem::path(filePath).parent_path();
+	const std::filesystem::path nativePath = Paths::fromUtf8(filePath);
+	const std::filesystem::path parent = nativePath.parent_path();
 	if (!parent.empty())
 		std::filesystem::create_directories(parent, ec);
 
+#ifdef _WIN32
+	logFile_ = _wfopen(nativePath.c_str(), L"w");
+#else
 	logFile_ = std::fopen(filePath.c_str(), "w");
+#endif
 	return logFile_ != nullptr;
 }
 

@@ -21,6 +21,7 @@
 #include <verya/graphics/TilemapLoader.h>
 #include <verya/physics/PhysicsWorld2D.h>
 #include <verya/platform/Input.h>
+#include <verya/platform/Paths.h>
 #include <verya/platform/Window.h>
 #include <verya/rhi/RenderTarget2D.h>
 #include <verya/rhi/Texture2D.h>
@@ -30,26 +31,18 @@
 
 #include <nlohmann/json.hpp>
 #include <nvrhi/utils.h>
+#include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <memory>
 #include <string>
 #include <unordered_map>
 
-namespace {
-
-std::filesystem::path findExecutableDir(const char *argv0)
-{
-	if (argv0 && *argv0)
-		return std::filesystem::absolute(argv0).parent_path();
-	return std::filesystem::current_path();
-}
-
-}
-
 int main(int argc, char **argv)
 {
-	verya::CrashHandler::install("logs");
+	const std::vector<std::string> args = verya::Paths::commandLineArgsUtf8(argc, argv);
 
 	int maxSmokeFrames = -1;
 	std::string screenshotPath;
@@ -57,65 +50,111 @@ int main(int argc, char **argv)
 	bool noVsync = false;
 	bool forceValidation = false;
 
-	for (int i = 1; i < argc; ++i)
+	for (size_t i = 1; i < args.size(); ++i)
 	{
-		const std::string arg = argv[i];
-		if (arg == "--smoke-frames" && i + 1 < argc)
-			maxSmokeFrames = std::stoi(argv[++i]);
-		else if (arg == "--screenshot" && i + 1 < argc)
-			screenshotPath = argv[++i];
-		else if (arg == "--project" && i + 1 < argc)
-			projectDirOverride = argv[++i];
+		const std::string &arg = args[i];
+		if (arg == "--smoke-frames" && i + 1 < args.size())
+			maxSmokeFrames = std::stoi(args[++i]);
+		else if (arg == "--screenshot" && i + 1 < args.size())
+			screenshotPath = args[++i];
+		else if (arg == "--project" && i + 1 < args.size())
+			projectDirOverride = args[++i];
 		else if (arg == "--no-vsync")
 			noVsync = true;
 		else if (arg == "--validation")
 			forceValidation = true;
 	}
 
-	const std::filesystem::path exeDir = findExecutableDir(argc > 0 ? argv[0] : "");
+	const std::filesystem::path exeDir = verya::Paths::executableDir();
 	const std::filesystem::path cfgPath = projectDirOverride.empty()
-	    ? (exeDir / "verya_game.json")
-	    : (std::filesystem::path(projectDirOverride) / "project.vproj");
+	    ? (exeDir / L"verya_game.json")
+	    : (verya::Paths::fromUtf8(projectDirOverride) / L"project.vproj");
 
 	std::string gameTitle = "Verya Runtime";
 	std::string startScenePath = "scenes/main.vscene";
 	std::string pakFile = "game.vpak";
+	std::string fontAssetPath;
+
+	std::error_code ec;
+	const bool cfgExists = std::filesystem::exists(cfgPath, ec);
+	if (cfgExists)
+	{
+		try
+		{
+			std::ifstream in(cfgPath, std::ios::in | std::ios::binary);
+			if (!in.is_open())
+			{
+				VERYA_LOG_FATAL("Runtime", "Failed to open game configuration: ", verya::Paths::toUtf8(cfgPath));
+				return 1;
+			}
+			nlohmann::json cfg;
+			in >> cfg;
+			if (!cfg.is_object())
+			{
+				VERYA_LOG_FATAL("Runtime", "Invalid game configuration (root must be JSON object): ", verya::Paths::toUtf8(cfgPath));
+				return 1;
+			}
+			gameTitle = cfg.value("name", gameTitle);
+			startScenePath = cfg.value("startScene", startScenePath);
+			pakFile = cfg.value("pakFile", pakFile);
+			fontAssetPath = cfg.value("fontPath", fontAssetPath);
+		}
+		catch (const std::exception &ex)
+		{
+			VERYA_LOG_FATAL("Runtime", "Failed to parse game configuration '", verya::Paths::toUtf8(cfgPath), "': ", ex.what());
+			return 1;
+		}
+	}
+
+	const std::filesystem::path logDirectory = verya::Paths::logsDir(gameTitle);
+	verya::Paths::pruneOldLogs(logDirectory, 10);
+	const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+	                       std::chrono::system_clock::now().time_since_epoch())
+	                       .count();
+	const std::filesystem::path sessionLogPath = logDirectory / ("runtime_" + std::to_string(nowMs) + ".log");
+	verya::Log::instance().setLogFile(verya::Paths::toUtf8(sessionLogPath));
+	verya::CrashHandler::install(verya::Paths::toUtf8(logDirectory));
 
 	verya::VFS vfs;
 	verya::AssetDatabase assetDb;
 	bool hasProject = false;
+	std::string mountLabel = "<empty>";
 
-	if (std::filesystem::exists(cfgPath))
+	if (!projectDirOverride.empty())
 	{
-		try
+		const std::filesystem::path projPath = verya::Paths::fromUtf8(projectDirOverride);
+		if (!std::filesystem::exists(projPath, ec))
 		{
-			std::ifstream in(cfgPath);
-			nlohmann::json cfg;
-			in >> cfg;
-			gameTitle = cfg.value("name", gameTitle);
-			startScenePath = cfg.value("startScene", startScenePath);
-			pakFile = cfg.value("pakFile", pakFile);
+			VERYA_LOG_FATAL("Runtime", "Project directory does not exist: ", projectDirOverride);
+			return 1;
 		}
-		catch (...)
-		{
-		}
-	}
-
-	if (!projectDirOverride.empty() && std::filesystem::exists(projectDirOverride))
-	{
 		vfs.mount(std::make_unique<verya::DirectoryMount>(projectDirOverride));
 		assetDb.scanDirectory(projectDirOverride);
 		hasProject = true;
+		mountLabel = projectDirOverride;
 	}
-	else if (std::filesystem::exists(exeDir / pakFile))
+	else if (cfgExists || std::filesystem::exists(exeDir / verya::Paths::fromUtf8(pakFile), ec))
 	{
-		auto pakMount = std::make_unique<verya::ArchiveMount>();
-		if (pakMount->open((exeDir / pakFile).string()))
+		const std::filesystem::path pakPath = exeDir / verya::Paths::fromUtf8(pakFile);
+		if (!std::filesystem::exists(pakPath, ec))
 		{
-			vfs.mount(std::move(pakMount));
-			assetDb.indexFromVFS(vfs);
-			hasProject = true;
+			VERYA_LOG_FATAL("Runtime", "Missing required game archive: ", verya::Paths::toUtf8(pakPath));
+			return 1;
 		}
+		auto pakMount = std::make_unique<verya::ArchiveMount>();
+		if (!pakMount->open(verya::Paths::toUtf8(pakPath)))
+		{
+			VERYA_LOG_FATAL("Runtime", "Failed to open game archive: ", verya::Paths::toUtf8(pakPath));
+			return 1;
+		}
+		vfs.mount(std::move(pakMount));
+		assetDb.indexFromVFS(vfs);
+		hasProject = true;
+		mountLabel = verya::Paths::toUtf8(pakPath);
+	}
+	else
+	{
+		VERYA_LOG_WARN("Runtime", "No project or verya_game.json found alongside ", verya::Paths::toUtf8(exeDir), "; launching empty smoke scene");
 	}
 
 	verya::Window window;
@@ -123,7 +162,10 @@ int main(int argc, char **argv)
 	winDesc.title = gameTitle;
 	winDesc.visible = (maxSmokeFrames < 0);
 	if (!window.create(winDesc))
+	{
+		VERYA_LOG_FATAL("Runtime", "Failed to create application window");
 		return 1;
+	}
 
 	verya::Input input;
 	input.attachToWindow(window.nativeHandle());
@@ -136,26 +178,78 @@ int main(int argc, char **argv)
 	if (forceValidation)
 		rhiDesc.enableValidation = true;
 	if (!rhi.initialize(rhiDesc))
+	{
+		VERYA_LOG_FATAL("Runtime", "Failed to initialize Vulkan/NVRHI graphics context");
+		window.destroy();
 		return 1;
+	}
 
+	VERYA_LOG_INFO("Runtime",
+	               "Verya Engine v0.2.0 | GPU: ", rhi.gpuName(),
+	               " | ExeDir: ", verya::Paths::toUtf8(exeDir),
+	               " | Content: ", mountLabel,
+	               " | StartScene: ", startScenePath);
+
+	int exitCode = 0;
 	{
 		verya::Renderer2D renderer;
 		verya::Shadow2DSystem shadowSys;
 		verya::Lighting2DPass lightingPass;
 		verya::PostProcessPass postProcessPass;
 		verya::TextRenderer textRenderer;
-		renderer.initialize(rhi.device(), rhi.commandList());
-		shadowSys.initialize(rhi.device());
-		lightingPass.initialize(rhi.device(), rhi.commandList());
-		postProcessPass.initialize(rhi.device(), rhi.commandList());
-		textRenderer.initialize(rhi.device());
+
+		if (!renderer.initialize(rhi.device(), rhi.commandList()) ||
+		    !shadowSys.initialize(rhi.device()) ||
+		    !lightingPass.initialize(rhi.device(), rhi.commandList()) ||
+		    !postProcessPass.initialize(rhi.device(), rhi.commandList()) ||
+		    !textRenderer.initialize(rhi.device()))
+		{
+			VERYA_LOG_FATAL("Runtime", "Failed to initialize one or more 2D rendering subsystems");
+			textRenderer.shutdown();
+			postProcessPass.shutdown();
+			lightingPass.shutdown();
+			shadowSys.shutdown();
+			renderer.shutdown();
+			rhi.shutdown();
+			window.destroy();
+			return 1;
+		}
 
 		verya::SDFFont defaultFont;
-		defaultFont.loadFromFile("", 28.0f, 1024);
+		bool fontLoaded = false;
+		if (hasProject)
+		{
+			std::vector<std::string> fontCandidates;
+			if (!fontAssetPath.empty())
+				fontCandidates.push_back(fontAssetPath);
+			fontCandidates.push_back("assets/fonts/default.ttf");
+			fontCandidates.push_back("assets/fonts/default.otf");
+			for (const std::string &fp : fontCandidates)
+			{
+				std::vector<verya::uint8> fontBytes;
+				if (vfs.readBytes(fp, fontBytes) && defaultFont.loadFromMemory(fontBytes, 28.0f, 1024))
+				{
+					fontLoaded = true;
+					VERYA_LOG_INFO("Runtime", "Loaded packaged font from VFS: ", fp);
+					break;
+				}
+			}
+		}
+		if (!fontLoaded)
+		{
+			if (!defaultFont.loadFromFile("", 28.0f, 1024))
+				VERYA_LOG_WARN("Runtime", "No packaged or system SDF font available; UI text rendering will be skipped");
+		}
 
 		nvrhi::CommandListHandle uploadCmd = rhi.device()->createCommandList();
+		if (!uploadCmd)
+		{
+			VERYA_LOG_FATAL("Runtime", "Failed to create texture upload command list");
+			exitCode = 1;
+		}
 
 		verya::Texture2D ellipseShadowTex;
+		if (exitCode == 0)
 		{
 			const int S = 32;
 			std::vector<verya::uint8> px(S * S * 4, 255);
@@ -295,24 +389,50 @@ int main(int argc, char **argv)
 		};
 
 		verya::Scene scene("MainScene");
-		if (hasProject)
+		if (exitCode == 0 && hasProject)
 		{
 			std::string sceneJson;
-			if (vfs.readString(startScenePath, sceneJson))
-				verya::SceneSerializer::deserializeFromString(scene, sceneJson);
+			if (!vfs.readString(startScenePath, sceneJson))
+			{
+				VERYA_LOG_FATAL("Runtime", "Missing start scene in VFS: ", startScenePath);
+				exitCode = 1;
+			}
+			else if (!verya::SceneSerializer::deserializeFromString(scene, sceneJson))
+			{
+				VERYA_LOG_FATAL("Runtime", "Failed to parse start scene JSON: ", startScenePath);
+				exitCode = 1;
+			}
 		}
 
 		verya::PhysicsWorld2D physics;
 		verya::ParticleSystem particles;
 		verya::AudioEngine audio;
-		audio.initialize(&vfs);
+		if (!audio.initialize(&vfs))
+			VERYA_LOG_WARN("Runtime", "Audio device unavailable; continuing with null/silent audio mode");
 		verya::UISystem ui;
 		verya::AnimationLibrary animLib;
 		verya::Time clock;
 		verya::LuaEngine lua;
-		lua.initialize();
-		lua.bindSubsystems(&scene, &vfs, &assetDb, &input, &physics, &audio, &particles, &clock);
-		lua.startSceneScripts();
+
+		if (exitCode == 0)
+		{
+			if (!lua.initialize())
+			{
+				VERYA_LOG_FATAL("Runtime", "Failed to initialize Lua scripting engine");
+				exitCode = 1;
+			}
+			else
+			{
+				lua.bindSubsystems(&scene, &vfs, &assetDb, &input, &physics, &audio, &particles, &clock);
+				physics.setContactCallback([&](const verya::PhysicsContactEvent &ev) {
+					if (scene.registry().isAlive(ev.entityA))
+						lua.dispatchCollision(ev.entityA, ev.entityB, ev.isSensor, ev.began);
+					if (scene.registry().isAlive(ev.entityB))
+						lua.dispatchCollision(ev.entityB, ev.entityA, ev.isSensor, ev.began);
+				});
+				lua.startSceneScripts();
+			}
+		}
 
 		verya::RenderTarget2D gbufferRT;
 		verya::RenderTarget2D shadowMaskRT;
@@ -330,11 +450,10 @@ int main(int argc, char **argv)
 			finalRT.create(rhi.device(), w, h, rhi.swapchainFormat(), "Runtime_Final");
 		};
 
-		float fixedAccum = 0.0f;
-		constexpr float FIXED_DT = 1.0f / 60.0f;
+		verya::FixedStepRunner fixedRunner(1.0f / 60.0f, 5);
 		int frame = 0;
 
-		while (!window.shouldClose())
+		while (exitCode == 0 && !window.shouldClose())
 		{
 			window.pollEvents();
 			input.beginFrame();
@@ -343,13 +462,10 @@ int main(int argc, char **argv)
 			if (window.consumeResizedFlag() && !window.isMinimized())
 				rhi.resizeSwapchain(window.framebufferWidth(), window.framebufferHeight());
 
-			fixedAccum += dt;
-			while (fixedAccum >= FIXED_DT)
-			{
-				physics.step(scene, FIXED_DT);
-				lua.fixedUpdate(FIXED_DT);
-				fixedAccum -= FIXED_DT;
-			}
+			fixedRunner.advance(dt, [&](float fixedDt) {
+				physics.step(scene, fixedDt);
+				lua.fixedUpdate(fixedDt);
+			});
 
 			verya::PseudoHeightSystem::update(scene, dt);
 			verya::ParallaxSystem::update(scene, dt);
@@ -419,6 +535,7 @@ int main(int argc, char **argv)
 		}
 
 		rhi.waitIdle();
+		physics.setContactCallback(nullptr);
 		lua.shutdown();
 		audio.shutdown();
 		tilemapCache.clear();
@@ -436,5 +553,5 @@ int main(int argc, char **argv)
 
 	rhi.shutdown();
 	window.destroy();
-	return 0;
+	return exitCode;
 }

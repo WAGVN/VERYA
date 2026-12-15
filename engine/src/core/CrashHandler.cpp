@@ -1,6 +1,7 @@
 #include <verya/core/CrashHandler.h>
 #include <verya/core/ActionHistory.h>
 #include <verya/core/Log.h>
+#include <verya/platform/Paths.h>
 #include <chrono>
 #include <csignal>
 #include <cstdio>
@@ -197,11 +198,12 @@ std::string CrashHandler::writeCrashReportToFile(const std::string &reason, cons
 	}
 
 	std::error_code ec;
-	std::filesystem::create_directories(dirCopy, ec);
+	const std::filesystem::path nativeDir = Paths::fromUtf8(dirCopy);
+	std::filesystem::create_directories(nativeDir, ec);
 
 	const auto now = std::chrono::system_clock::now();
 	const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
-	const std::filesystem::path filePath = std::filesystem::path(dirCopy) / ("verya_crash_" + std::to_string(ms) + ".log");
+	const std::filesystem::path filePath = nativeDir / ("verya_crash_" + std::to_string(ms) + ".log");
 
 	const std::string report = buildCrashReport(reason, stackTraceOverride);
 	std::ofstream out(filePath, std::ios::out | std::ios::binary);
@@ -210,7 +212,7 @@ std::string CrashHandler::writeCrashReportToFile(const std::string &reason, cons
 		out.write(report.data(), static_cast<std::streamsize>(report.size()));
 		out.flush();
 	}
-	return filePath.string();
+	return Paths::toUtf8(filePath);
 }
 
 bool CrashHandler::isInstalled()

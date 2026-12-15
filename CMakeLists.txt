@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5 CACHE STRING "" FORCE)
 
-project(Verya VERSION 0.1.0 LANGUAGES C CXX)
+project(Verya VERSION 0.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -42,6 +42,33 @@ elseif(TARGET Vulkan-Headers)
 endif()
 
 # ==============================================================================
+# Build-time Shader Baker (GLSL 450 -> Embedded Vulkan SPIR-V)
+# ==============================================================================
+add_executable(verya_shader_baker
+	"${CMAKE_CURRENT_SOURCE_DIR}/tools/shader_baker/main.cpp"
+)
+verya_configure_target(verya_shader_baker)
+target_link_libraries(verya_shader_baker PRIVATE
+	glslang
+	SPIRV
+	glslang-default-resource-limits
+)
+
+file(GLOB VERYA_SHADER_FILES CONFIGURE_DEPENDS
+	"${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.vert"
+	"${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.frag"
+)
+set(VERYA_EMBEDDED_SHADERS_HEADER "${CMAKE_BINARY_DIR}/generated/verya/generated/EmbeddedShaders.h")
+add_custom_command(
+	OUTPUT "${VERYA_EMBEDDED_SHADERS_HEADER}"
+	COMMAND $<TARGET_FILE:verya_shader_baker> "${CMAKE_CURRENT_SOURCE_DIR}/shaders" "${VERYA_EMBEDDED_SHADERS_HEADER}"
+	DEPENDS verya_shader_baker ${VERYA_SHADER_FILES}
+	COMMENT "Baking GLSL shaders into embedded Vulkan SPIR-V header"
+	VERBATIM
+)
+add_custom_target(verya_bake_shaders DEPENDS "${VERYA_EMBEDDED_SHADERS_HEADER}")
+
+# ==============================================================================
 # verya_core (Static Engine Library)
 # ==============================================================================
 file(GLOB_RECURSE VERYA_CORE_HEADERS CONFIGURE_DEPENDS
@@ -51,15 +78,18 @@ file(GLOB_RECURSE VERYA_CORE_SOURCES CONFIGURE_DEPENDS
 	"${CMAKE_CURRENT_SOURCE_DIR}/engine/src/*.cpp"
 )
 
-add_library(verya_core STATIC ${VERYA_CORE_HEADERS} ${VERYA_CORE_SOURCES})
+add_library(verya_core STATIC ${VERYA_CORE_HEADERS} ${VERYA_CORE_SOURCES} "${VERYA_EMBEDDED_SHADERS_HEADER}")
+add_dependencies(verya_core verya_bake_shaders)
 verya_configure_target(verya_core)
 target_include_directories(verya_core PUBLIC
 	"${CMAKE_CURRENT_SOURCE_DIR}/engine/include"
 )
+target_include_directories(verya_core PRIVATE
+	"${CMAKE_BINARY_DIR}/generated"
+)
 target_compile_definitions(verya_core PUBLIC
 	VULKAN_HPP_DISPATCH_LOADER_DYNAMIC=1
 	GLFW_INCLUDE_NONE
-	VERYA_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
 )
 
 target_link_libraries(verya_core PUBLIC
@@ -138,6 +168,7 @@ if(VERYA_BUILD_TESTS)
 	)
 	add_executable(verya_tests ${VERYA_TEST_SOURCES})
 	verya_configure_target(verya_tests)
+	target_compile_definitions(verya_tests PRIVATE VERYA_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 	target_link_libraries(verya_tests PRIVATE verya_core doctest::doctest)
 	if(VERYA_BUILD_EDITOR)
 		target_link_libraries(verya_tests PRIVATE verya_editor_core)

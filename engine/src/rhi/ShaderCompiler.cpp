@@ -1,5 +1,6 @@
 #include <verya/rhi/ShaderCompiler.h>
 #include <verya/core/Log.h>
+#include <verya/generated/EmbeddedShaders.h>
 
 #include <glslang/Public/ResourceLimits.h>
 #include <glslang/Public/ShaderLang.h>
@@ -208,6 +209,62 @@ nvrhi::ShaderHandle ShaderCompiler::loadShaderFromFile(
 	desc.debugName = glslPath;
 	desc.entryName = "main";
 	return device->createShader(desc, compiled.spirv.data(), compiled.spirv.size() * sizeof(uint32));
+}
+
+nvrhi::ShaderHandle ShaderCompiler::createShaderFromSpirv(
+    nvrhi::IDevice *device,
+    ShaderStage stage,
+    const uint32 *spirvWords,
+    size_t wordCount,
+    const std::string &debugName,
+    const std::string &entryPoint)
+{
+	if (!device || !spirvWords || wordCount == 0)
+		return nullptr;
+
+	nvrhi::ShaderDesc desc;
+	desc.shaderType = toNvrhiShaderType(stage);
+	desc.debugName = debugName;
+	desc.entryName = entryPoint;
+	return device->createShader(desc, spirvWords, wordCount * sizeof(uint32));
+}
+
+nvrhi::ShaderHandle ShaderCompiler::loadEmbeddedShader(
+    nvrhi::IDevice *device,
+    ShaderStage stage,
+    const std::string &shaderName,
+    const std::string &entryPoint)
+{
+	if (!device || shaderName.empty())
+		return nullptr;
+
+	const EmbeddedShaderEntry *entry = findEmbeddedShader(shaderName.c_str());
+	if (!entry)
+	{
+		VERYA_LOG_ERROR("Shader", "Embedded SPIR-V shader not found: ", shaderName);
+		return nullptr;
+	}
+	return createShaderFromSpirv(device, stage, entry->words, entry->wordCount, shaderName, entryPoint);
+}
+
+nvrhi::ShaderHandle ShaderCompiler::loadShader(
+    nvrhi::IDevice *device,
+    ShaderStage stage,
+    const std::string &shaderName,
+    const std::string &optionalDiskDir,
+    const std::string &entryPoint)
+{
+	if (!device || shaderName.empty())
+		return nullptr;
+
+	if (!optionalDiskDir.empty())
+	{
+		std::error_code ec;
+		const std::filesystem::path diskPath = std::filesystem::path(optionalDiskDir) / shaderName;
+		if (std::filesystem::exists(diskPath, ec))
+			return loadShaderFromFile(device, stage, diskPath.string(), optionalDiskDir + "/.cache");
+	}
+	return loadEmbeddedShader(device, stage, shaderName, entryPoint);
 }
 
 }

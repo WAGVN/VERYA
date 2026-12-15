@@ -106,6 +106,7 @@ struct VulkanContext::Impl
 	bool frameQueryPending[MAX_FRAMES_IN_FLIGHT] = { false, false };
 
 	bool valid = false;
+	bool swapchainDirty = false;
 
 	bool createInstance()
 	{
@@ -537,6 +538,9 @@ struct VulkanContext::Impl
 			swapchainFramebuffers.push_back(nvrhiDevice->createFramebuffer(fbDesc));
 		}
 
+		swapWidth = extent.width;
+		swapHeight = extent.height;
+		swapchainDirty = false;
 		return true;
 	}
 };
@@ -659,8 +663,10 @@ void VulkanContext::shutdown()
 
 bool VulkanContext::resizeSwapchain(int32 width, int32 height)
 {
-	if (!impl_->valid || impl_->desc.headless)
+	if (!impl_->valid || impl_->desc.headless || width <= 0 || height <= 0)
 		return false;
+	if (static_cast<uint32>(width) == impl_->swapWidth && static_cast<uint32>(height) == impl_->swapHeight && !impl_->swapchainDirty)
+		return true;
 	return impl_->createSwapchain(width, height);
 }
 
@@ -670,6 +676,16 @@ bool VulkanContext::beginFrame()
 		return false;
 	if (impl_->desc.headless)
 		return true;
+
+	if (impl_->swapchainDirty && impl_->desc.window)
+	{
+		const int32 w = impl_->desc.window->framebufferWidth();
+		const int32 h = impl_->desc.window->framebufferHeight();
+		if (w <= 0 || h <= 0)
+			return false;
+		if (!impl_->createSwapchain(w, h))
+			return false;
+	}
 
 	if (impl_->frameQueryPending[impl_->frameIndex] && impl_->frameQueries[impl_->frameIndex])
 	{
@@ -681,8 +697,15 @@ bool VulkanContext::beginFrame()
 	VkSemaphore acqSem = impl_->acquireSemaphores[impl_->frameIndex];
 	const VkResult res = VULKAN_HPP_DEFAULT_DISPATCHER.vkAcquireNextImageKHR(impl_->device, impl_->swapchain, UINT64_MAX, acqSem, VK_NULL_HANDLE, &impl_->currentImageIndex);
 	if (res == VK_ERROR_OUT_OF_DATE_KHR)
+	{
+		impl_->swapchainDirty = true;
+		if (impl_->desc.window)
+			impl_->createSwapchain(impl_->desc.window->framebufferWidth(), impl_->desc.window->framebufferHeight());
 		return false;
-	if (res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR)
+	}
+	if (res == VK_SUBOPTIMAL_KHR)
+		impl_->swapchainDirty = true;
+	else if (res != VK_SUCCESS)
 		return false;
 
 	VkSemaphore presSem = impl_->presentSemaphores[impl_->frameIndex];
@@ -717,6 +740,8 @@ bool VulkanContext::endFrame()
 	presentInfo.pImageIndices = &impl_->currentImageIndex;
 
 	const VkResult res = VULKAN_HPP_DEFAULT_DISPATCHER.vkQueuePresentKHR(impl_->graphicsQueue, &presentInfo);
+	if (res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_SUBOPTIMAL_KHR)
+		impl_->swapchainDirty = true;
 	impl_->frameIndex = (impl_->frameIndex + 1) % Impl::MAX_FRAMES_IN_FLIGHT;
 	impl_->nvrhiDevice->runGarbageCollection();
 

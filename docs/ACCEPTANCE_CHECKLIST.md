@@ -59,3 +59,11 @@ Status Legend: `[x]` Verified & Tested | `[ ]` Pending
 - [x] Playable survival loop: movement, harvesting, animation events, pseudo-height drops, day/dusk/night 2D lighting, flickering campfire light + particles + spatial audio, hunger/sanity/health UI in ZH/EN
 - [x] Exported standalone `DontStarveProto.exe` + `game.vpak` verified green
 - [x] Final full test suite, `clang-format`, and code review complete
+
+## Milestone 7 — Release Portability, Event Wiring, Exporter Hardening & CI (Phase A)
+- [x] A1: Build-time `verya_shader_baker` generates embedded Vulkan SPIR-V headers; zero `VERYA_SOURCE_DIR` dependency in `verya_core` and `verya_runtime`
+- [x] A2: `platform/Paths` using Win32 wide-char `GetModuleFileNameW`, `GetCommandLineW`, `%LOCALAPPDATA%` user data & rotated logs, UTF-8/Unicode path support across `VFS`/`PakArchive`/`Log`/`CrashHandler`
+- [x] A3: Deferred `PhysicsWorld2D` contact queue safely dispatching Lua `onCollisionEnter`/`onCollisionExit`/`onTriggerEnter`/`onTriggerExit` in both Runtime and Editor PIE
+- [x] A4/A6: Explicit Runtime initialization/config failure handling (non-zero exit codes), VFS font lookup before system fallback, bounded `FixedStepRunner`, and automatic `VulkanContext` swapchain `OUT_OF_DATE`/`SUBOPTIMAL` recovery
+- [x] A5: Hardened `GameExporter` with blacklist/whitelist filtering, deterministic archive sorting, `.vscene`/`.vprefab` missing asset validation, and atomic staging swap
+- [x] A7: Honest `VERYA_REQUIRE_GPU` test skip/enforce gating, Debug/Release/Runtime-only CI matrix, and full M7 portability test suite (`40/40` green)

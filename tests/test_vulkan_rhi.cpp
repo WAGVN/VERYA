@@ -1,3 +1,4 @@
+#include "TestHelpers.h"
 #include <doctest/doctest.h>
 #include <verya/core/Log.h>
 #include <verya/rhi/RenderTarget2D.h>
@@ -43,11 +44,8 @@ TEST_CASE("Headless VulkanContext + NVRHI creates pure-2D RenderTarget2D, compil
 	desc.headless = true;
 	desc.enableValidation = true;
 
-	if (!rhi.initialize(desc))
-	{
-		WARN("Vulkan ICD unavailable in this environment; skipping GPU execution test");
+	if (!verya_test::requireGpuOrSkip(rhi, desc, "VulkanRhiTest"))
 		return;
-	}
 
 	REQUIRE(rhi.isValid());
 	REQUIRE(rhi.device() != nullptr);

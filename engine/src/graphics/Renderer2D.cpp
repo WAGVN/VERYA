@@ -3,11 +3,13 @@
 
 #include <verya/graphics/Renderer2D.h>
 #include <verya/core/Log.h>
+#include <verya/platform/Paths.h>
 #include <verya/rhi/ShaderCompiler.h>
 #include <nvrhi/utils.h>
 
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <unordered_map>
 
 namespace verya {
@@ -199,23 +201,13 @@ bool Renderer2D::initialize(nvrhi::IDevice *device, nvrhi::ICommandList *cmdList
 	shutdown();
 	impl_->device = device;
 
-	std::string resolvedDir = shaderDir;
-	if (resolvedDir.empty())
-	{
-		if (std::filesystem::exists("shaders/sprite_gbuffer.vert"))
-			resolvedDir = "shaders";
-		else
-			resolvedDir = std::string(VERYA_SOURCE_DIR) + "/shaders";
-	}
-
-	const std::string cacheDir = resolvedDir + "/.cache";
-	impl_->vertShader = ShaderCompiler::loadShaderFromFile(device, ShaderStage::VERTEX, resolvedDir + "/sprite_gbuffer.vert", cacheDir);
-	impl_->fragShader = ShaderCompiler::loadShaderFromFile(device, ShaderStage::FRAGMENT, resolvedDir + "/sprite_gbuffer.frag", cacheDir);
-	impl_->mrtFragShader = ShaderCompiler::loadShaderFromFile(device, ShaderStage::FRAGMENT, resolvedDir + "/sprite_mrt.frag", cacheDir);
+	impl_->vertShader = ShaderCompiler::loadShader(device, ShaderStage::VERTEX, "sprite_gbuffer.vert", shaderDir);
+	impl_->fragShader = ShaderCompiler::loadShader(device, ShaderStage::FRAGMENT, "sprite_gbuffer.frag", shaderDir);
+	impl_->mrtFragShader = ShaderCompiler::loadShader(device, ShaderStage::FRAGMENT, "sprite_mrt.frag", shaderDir);
 
 	if (!impl_->vertShader || !impl_->fragShader || !impl_->mrtFragShader)
 	{
-		VERYA_LOG_ERROR("Renderer2D", "Failed to compile sprite shaders from: ", resolvedDir);
+		VERYA_LOG_ERROR("Renderer2D", "Failed to load sprite shaders");
 		shutdown();
 		return false;
 	}
@@ -457,11 +449,21 @@ bool Renderer2D::saveRenderTargetPNG(nvrhi::IDevice *device, nvrhi::ICommandList
 		return false;
 
 	std::error_code ec;
-	const std::filesystem::path parent = std::filesystem::path(pngPath).parent_path();
+	const std::filesystem::path nativePath = Paths::fromUtf8(pngPath);
+	const std::filesystem::path parent = nativePath.parent_path();
 	if (!parent.empty())
 		std::filesystem::create_directories(parent, ec);
 
-	return stbi_write_png(pngPath.c_str(), static_cast<int>(rt.width()), static_cast<int>(rt.height()), 4, pixels.data(), static_cast<int>(rt.width() * 4)) != 0;
+	int len = 0;
+	unsigned char *pngBytes = stbi_write_png_to_mem(pixels.data(), static_cast<int>(rt.width() * 4), static_cast<int>(rt.width()), static_cast<int>(rt.height()), 4, &len);
+	if (!pngBytes || len <= 0)
+		return false;
+
+	std::ofstream out(nativePath, std::ios::out | std::ios::binary);
+	if (out.is_open())
+		out.write(reinterpret_cast<const char *>(pngBytes), len);
+	STBIW_FREE(pngBytes);
+	return out.good();
 }
 
 }

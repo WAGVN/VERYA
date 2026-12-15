@@ -1,5 +1,6 @@
 #include <verya/assets/PakArchive.h>
 #include <verya/core/Log.h>
+#include <verya/platform/Paths.h>
 #define MINIZ_NO_ZLIB_COMPATIBLE_NAMES
 #include <miniz.h>
 #include <algorithm>
@@ -32,11 +33,12 @@ bool readPod(std::ifstream &in, T &val)
 bool PakArchive::writeArchive(const std::string &pakPath, const std::vector<PakBuildInput> &entries)
 {
 	std::error_code ec;
-	const std::filesystem::path parent = std::filesystem::path(pakPath).parent_path();
+	const std::filesystem::path nativePak = Paths::fromUtf8(pakPath);
+	const std::filesystem::path parent = nativePak.parent_path();
 	if (!parent.empty())
 		std::filesystem::create_directories(parent, ec);
 
-	std::ofstream out(pakPath, std::ios::out | std::ios::binary);
+	std::ofstream out(nativePak, std::ios::out | std::ios::binary);
 	if (!out.is_open())
 	{
 		VERYA_LOG_ERROR("PakArchive", "Failed to create archive: ", pakPath);
@@ -116,7 +118,7 @@ bool PakArchive::writeArchive(const std::string &pakPath, const std::vector<PakB
 bool PakArchive::open(const std::string &pakPath)
 {
 	close();
-	std::ifstream in(pakPath, std::ios::in | std::ios::binary);
+	std::ifstream in(Paths::fromUtf8(pakPath), std::ios::in | std::ios::binary);
 	if (!in.is_open())
 		return false;
 
@@ -186,7 +188,7 @@ bool PakArchive::readEntry(const std::string &virtualPath, std::vector<uint8> &o
 		return false;
 
 	const PakEntryInfo &info = it->second;
-	std::ifstream in(pakPath_, std::ios::in | std::ios::binary);
+	std::ifstream in(Paths::fromUtf8(pakPath_), std::ios::in | std::ios::binary);
 	if (!in.is_open())
 		return false;
 

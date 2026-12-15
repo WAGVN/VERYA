@@ -1,4 +1,5 @@
 #include <verya/assets/VFS.h>
+#include <verya/platform/Paths.h>
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -17,7 +18,7 @@ DirectoryMount::DirectoryMount(const std::string &rootDir)
 bool DirectoryMount::exists(const std::string &virtualPath) const
 {
 	const std::string norm = VFS::normalizePath(virtualPath);
-	const std::filesystem::path full = std::filesystem::path(rootDir_) / norm;
+	const std::filesystem::path full = Paths::fromUtf8(rootDir_) / Paths::fromUtf8(norm);
 	std::error_code ec;
 	return std::filesystem::is_regular_file(full, ec);
 }
@@ -25,7 +26,7 @@ bool DirectoryMount::exists(const std::string &virtualPath) const
 bool DirectoryMount::readBytes(const std::string &virtualPath, std::vector<uint8> &outBytes) const
 {
 	const std::string norm = VFS::normalizePath(virtualPath);
-	const std::filesystem::path full = std::filesystem::path(rootDir_) / norm;
+	const std::filesystem::path full = Paths::fromUtf8(rootDir_) / Paths::fromUtf8(norm);
 	std::ifstream in(full, std::ios::in | std::ios::binary | std::ios::ate);
 	if (!in.is_open())
 		return false;
@@ -46,10 +47,10 @@ std::vector<std::string> DirectoryMount::listFiles(const std::string &prefix) co
 	std::vector<std::string> results;
 	const std::string normPrefix = VFS::normalizePath(prefix);
 	std::error_code ec;
-	if (!std::filesystem::exists(rootDir_, ec))
+	const std::filesystem::path rootPath = Paths::fromUtf8(rootDir_);
+	if (!std::filesystem::exists(rootPath, ec))
 		return results;
 
-	const std::filesystem::path rootPath(rootDir_);
 	for (const auto &entry : std::filesystem::recursive_directory_iterator(rootPath, ec))
 	{
 		if (!entry.is_regular_file(ec))

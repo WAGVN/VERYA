@@ -1,3 +1,4 @@
+#include "TestHelpers.h"
 #include <doctest/doctest.h>
 #include <verya/core/ActionHistory.h>
 #include <verya/core/Localization.h>
@@ -110,7 +111,7 @@ TEST_CASE("Comprehensive Feature Showcase Scene exercises every component, Debug
 	verya::VulkanContextDesc rhiDesc;
 	rhiDesc.headless = true;
 	rhiDesc.enableValidation = true;
-	if (rhi.initialize(rhiDesc))
+	if (verya_test::requireGpuOrSkip(rhi, rhiDesc, "EditorShowcaseOffscreenTest"))
 	{
 		{
 			verya::Renderer2D renderer;

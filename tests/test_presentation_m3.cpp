@@ -1,3 +1,4 @@
+#include "TestHelpers.h"
 #include <doctest/doctest.h>
 #include <verya/graphics/ChunkStreamer.h>
 #include <verya/graphics/Font.h>
@@ -54,7 +55,7 @@ TEST_CASE("ParallaxSystem auto-scrolls and tiles infinitely across Camera2D boun
 	verya::VulkanContext rhi;
 	verya::VulkanContextDesc desc;
 	desc.headless = true;
-	if (!rhi.initialize(desc))
+	if (!verya_test::requireGpuOrSkip(rhi, desc, "ParallaxOffscreenTest"))
 		return;
 
 	{
@@ -225,11 +226,8 @@ TEST_CASE("Full M3 2.5D GPU Pipeline: MRT GBuffer + Occluder Shadows + 2D Point 
 	verya::VulkanContextDesc desc;
 	desc.headless = true;
 	desc.enableValidation = true;
-	if (!rhi.initialize(desc))
-	{
-		WARN("Vulkan ICD unavailable; skipping M3 GPU test");
+	if (!verya_test::requireGpuOrSkip(rhi, desc, "LightingPostProcessOffscreenTest"))
 		return;
-	}
 
 	{
 		verya::Renderer2D renderer;

@@ -60,13 +60,8 @@ bool PostProcessPass::initialize(nvrhi::IDevice *device, nvrhi::ICommandList * /
 	shutdown();
 	impl_->device = device;
 
-	std::string resolvedDir = shaderDir;
-	if (resolvedDir.empty())
-		resolvedDir = std::filesystem::exists("shaders/postprocess.frag") ? "shaders" : (std::string(VERYA_SOURCE_DIR) + "/shaders");
-
-	const std::string cacheDir = resolvedDir + "/.cache";
-	impl_->vertShader = ShaderCompiler::loadShaderFromFile(device, ShaderStage::VERTEX, resolvedDir + "/fullscreen.vert", cacheDir);
-	impl_->fragShader = ShaderCompiler::loadShaderFromFile(device, ShaderStage::FRAGMENT, resolvedDir + "/postprocess.frag", cacheDir);
+	impl_->vertShader = ShaderCompiler::loadShader(device, ShaderStage::VERTEX, "fullscreen.vert", shaderDir);
+	impl_->fragShader = ShaderCompiler::loadShader(device, ShaderStage::FRAGMENT, "postprocess.frag", shaderDir);
 	if (!impl_->vertShader || !impl_->fragShader)
 		return false;
 

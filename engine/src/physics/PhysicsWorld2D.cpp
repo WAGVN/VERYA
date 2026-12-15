@@ -11,7 +11,9 @@ namespace {
 class VeryaContactListener final : public b2ContactListener
 {
   public:
+	static constexpr size_t MAX_QUEUED_EVENTS = 4096;
 	PhysicsContactCallback callback;
+	std::vector<PhysicsContactEvent> pendingEvents;
 
 	void BeginContact(b2Contact *contact) override
 	{
@@ -26,7 +28,7 @@ class VeryaContactListener final : public b2ContactListener
   private:
 	void emit(b2Contact *contact, bool began)
 	{
-		if (!callback || !contact)
+		if (!callback || !contact || pendingEvents.size() >= MAX_QUEUED_EVENTS)
 			return;
 		b2Fixture *fA = contact->GetFixtureA();
 		b2Fixture *fB = contact->GetFixtureB();
@@ -43,7 +45,7 @@ class VeryaContactListener final : public b2ContactListener
 		ev.entityB = entB;
 		ev.isSensor = fA->IsSensor() || fB->IsSensor();
 		ev.began = began;
-		callback(ev);
+		pendingEvents.push_back(ev);
 	}
 };
 
@@ -205,6 +207,18 @@ void PhysicsWorld2D::step(Scene &scene, float fixedDt, int32 velocityIters, int3
 			tr->rotationDeg = kv.second->GetAngle() * RAD_TO_DEG;
 		}
 	}
+
+	// 5. Flush queued contact events safely outside Box2D Step
+	if (!impl_->listener.pendingEvents.empty())
+	{
+		std::vector<PhysicsContactEvent> dispatched;
+		dispatched.swap(impl_->listener.pendingEvents);
+		if (impl_->listener.callback)
+		{
+			for (const PhysicsContactEvent &ev : dispatched)
+				impl_->listener.callback(ev);
+		}
+	}
 }
 
 void PhysicsWorld2D::buildTilemapColliders(const TilemapData &tilemap, const Vec2 &offset)
@@ -239,6 +253,7 @@ void PhysicsWorld2D::clearTilemapColliders()
 
 void PhysicsWorld2D::clear()
 {
+	impl_->listener.pendingEvents.clear();
 	clearTilemapColliders();
 	for (auto &kv : impl_->bodies)
 	{

@@ -1111,6 +1111,21 @@ void LuaEngine::update(float dt)
 
 	startSceneScripts();
 
+	for (auto it = impl_->instances.begin(); it != impl_->instances.end();)
+	{
+		const uint64 raw = it->first;
+		const Entity e(static_cast<uint32>(raw & 0xFFFFFFFFU), static_cast<uint32>(raw >> 32));
+		if (!impl_->bridge.scene->registry().isAlive(e))
+		{
+			luaL_unref(impl_->L, LUA_REGISTRYINDEX, it->second.envRef);
+			it = impl_->instances.erase(it);
+		}
+		else
+		{
+			++it;
+		}
+	}
+
 	std::vector<Entity> alive;
 	impl_->bridge.scene->registry().each<ScriptComponent>([&](Entity e, const ScriptComponent &sc) {
 		if (sc.enabled)
@@ -1156,7 +1171,7 @@ void LuaEngine::fixedUpdate(float fixedDt)
 
 void LuaEngine::dispatchCollision(Entity entity, Entity other, bool isSensor, bool began)
 {
-	if (!impl_->L)
+	if (!impl_->L || !impl_->bridge.scene || !impl_->bridge.scene->registry().isAlive(entity))
 		return;
 	auto it = impl_->instances.find(entity.raw());
 	if (it == impl_->instances.end() || !it->second.initialized || it->second.errored)

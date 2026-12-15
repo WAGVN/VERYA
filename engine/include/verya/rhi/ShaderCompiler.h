@@ -50,6 +50,30 @@ class ShaderCompiler
 	    ShaderStage stage,
 	    const std::string &glslPath,
 	    const std::string &cacheDir = "");
+
+	/// Creates an NVRHI shader directly from precompiled Vulkan SPIR-V words
+	static nvrhi::ShaderHandle createShaderFromSpirv(
+	    nvrhi::IDevice *device,
+	    ShaderStage stage,
+	    const uint32 *spirvWords,
+	    size_t wordCount,
+	    const std::string &debugName,
+	    const std::string &entryPoint = "main");
+
+	/// Loads a baked embedded SPIR-V shader compiled at build time (zero disk/source dependency)
+	static nvrhi::ShaderHandle loadEmbeddedShader(
+	    nvrhi::IDevice *device,
+	    ShaderStage stage,
+	    const std::string &shaderName,
+	    const std::string &entryPoint = "main");
+
+	/// Loads a shader from optional disk directory override, or falls back to baked embedded SPIR-V
+	static nvrhi::ShaderHandle loadShader(
+	    nvrhi::IDevice *device,
+	    ShaderStage stage,
+	    const std::string &shaderName,
+	    const std::string &optionalDiskDir = "",
+	    const std::string &entryPoint = "main");
 };
 
 }

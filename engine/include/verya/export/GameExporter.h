@@ -13,6 +13,7 @@ struct ExportConfig
 	std::string executableName = "VeryaGame";
 	std::string runtimeBinaryPath; // Path to verya_runtime.exe; auto-located beside current exe if empty
 	bool compressAssets = true;
+	bool validateReferences = true;
 };
 
 struct ExportResult

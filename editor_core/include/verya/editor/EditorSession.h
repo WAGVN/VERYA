@@ -5,6 +5,7 @@
 #include <verya/assets/HotReload.h>
 #include <verya/assets/VFS.h>
 #include <verya/audio/AudioEngine.h>
+#include <verya/core/Time.h>
 #include <verya/core/Types.h>
 #include <verya/ecs/Scene.h>
 #include <verya/editor/CommandBus.h>
@@ -112,6 +113,7 @@ class EditorSession
 	PhysicsWorld2D physics_;
 	ParticleSystem particles_;
 	AudioEngine audio_;
+	Time clock_;
 	LuaEngine lua_;
 	std::string prePlaySceneSnapshot_;
 	PlayState playState_ = PlayState::EDITING;

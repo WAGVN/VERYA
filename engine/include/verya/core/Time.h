@@ -3,8 +3,34 @@
 
 #include "Types.h"
 #include <chrono>
+#include <functional>
 
 namespace verya {
+
+/// Bounded-catchup fixed-timestep accumulator for deterministic physics and gameplay ticks
+class FixedStepRunner
+{
+  public:
+	explicit FixedStepRunner(float fixedDt = 1.0f / 60.0f, uint32 maxStepsPerFrame = 5)
+	    : fixedDt_(fixedDt > 0.0f ? fixedDt : 1.0f / 60.0f), maxStepsPerFrame_(maxStepsPerFrame > 0 ? maxStepsPerFrame : 1)
+	{
+	}
+
+	uint32 advance(float dt, const std::function<void(float)> &stepFn);
+	float interpolationAlpha() const { return (fixedDt_ > 0.0f) ? (accumulator_ / fixedDt_) : 0.0f; }
+	void reset() { accumulator_ = 0.0f; }
+
+	void setFixedDeltaTime(float fixedDt) { fixedDt_ = fixedDt > 0.0f ? fixedDt : (1.0f / 60.0f); }
+	float fixedDeltaTime() const { return fixedDt_; }
+
+	void setMaxStepsPerFrame(uint32 maxSteps) { maxStepsPerFrame_ = maxSteps > 0 ? maxSteps : 1; }
+	uint32 maxStepsPerFrame() const { return maxStepsPerFrame_; }
+
+  private:
+	float fixedDt_ = 1.0f / 60.0f;
+	uint32 maxStepsPerFrame_ = 5;
+	float accumulator_ = 0.0f;
+};
 
 /// High-resolution frame timer and fixed-timestep accumulator
 class Time

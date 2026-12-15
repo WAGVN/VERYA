@@ -99,13 +99,8 @@ bool Shadow2DSystem::initialize(nvrhi::IDevice *device, const std::string &shade
 	shutdown();
 	impl_->device = device;
 
-	std::string resolvedDir = shaderDir;
-	if (resolvedDir.empty())
-		resolvedDir = std::filesystem::exists("shaders/shadow_occluder.vert") ? "shaders" : (std::string(VERYA_SOURCE_DIR) + "/shaders");
-
-	const std::string cacheDir = resolvedDir + "/.cache";
-	impl_->vertShader = ShaderCompiler::loadShaderFromFile(device, ShaderStage::VERTEX, resolvedDir + "/shadow_occluder.vert", cacheDir);
-	impl_->fragShader = ShaderCompiler::loadShaderFromFile(device, ShaderStage::FRAGMENT, resolvedDir + "/shadow_occluder.frag", cacheDir);
+	impl_->vertShader = ShaderCompiler::loadShader(device, ShaderStage::VERTEX, "shadow_occluder.vert", shaderDir);
+	impl_->fragShader = ShaderCompiler::loadShader(device, ShaderStage::FRAGMENT, "shadow_occluder.frag", shaderDir);
 	if (!impl_->vertShader || !impl_->fragShader)
 		return false;
 

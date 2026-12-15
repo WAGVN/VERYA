@@ -1,3 +1,4 @@
+#include "TestHelpers.h"
 #include <doctest/doctest.h>
 #include <verya/graphics/Animation.h>
 #include <verya/graphics/Camera2D.h>
@@ -178,11 +179,8 @@ TEST_CASE("Renderer2D offscreen GPU batching, 9-slice, sorting, and PNG screensh
 	desc.headless = true;
 	desc.enableValidation = true;
 
-	if (!rhi.initialize(desc))
-	{
-		WARN("Vulkan ICD unavailable; skipping Renderer2D GPU test");
+	if (!verya_test::requireGpuOrSkip(rhi, desc, "Renderer2DOffscreenTest"))
 		return;
-	}
 
 	{
 		verya::Renderer2D renderer;

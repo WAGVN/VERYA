@@ -93,13 +93,8 @@ bool Lighting2DPass::initialize(nvrhi::IDevice *device, nvrhi::ICommandList *cmd
 	shutdown();
 	impl_->device = device;
 
-	std::string resolvedDir = shaderDir;
-	if (resolvedDir.empty())
-		resolvedDir = std::filesystem::exists("shaders/lighting_2d.frag") ? "shaders" : (std::string(VERYA_SOURCE_DIR) + "/shaders");
-
-	const std::string cacheDir = resolvedDir + "/.cache";
-	impl_->vertShader = ShaderCompiler::loadShaderFromFile(device, ShaderStage::VERTEX, resolvedDir + "/fullscreen.vert", cacheDir);
-	impl_->fragShader = ShaderCompiler::loadShaderFromFile(device, ShaderStage::FRAGMENT, resolvedDir + "/lighting_2d.frag", cacheDir);
+	impl_->vertShader = ShaderCompiler::loadShader(device, ShaderStage::VERTEX, "fullscreen.vert", shaderDir);
+	impl_->fragShader = ShaderCompiler::loadShader(device, ShaderStage::FRAGMENT, "lighting_2d.frag", shaderDir);
 	if (!impl_->vertShader || !impl_->fragShader)
 		return false;
 

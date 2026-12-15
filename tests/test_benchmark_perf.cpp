@@ -1,3 +1,4 @@
+#include "TestHelpers.h"
 #include <doctest/doctest.h>
 #include <verya/ecs/Scene.h>
 #include <verya/graphics/Font.h>
@@ -14,7 +15,7 @@ TEST_CASE("[M6][Perf] 10,000 batched sprites CPU + Vulkan GPU benchmark")
 	verya::VulkanContextDesc desc;
 	desc.headless = true;
 	desc.enableValidation = false;
-	if (!rhi.initialize(desc))
+	if (!verya_test::requireGpuOrSkip(rhi, desc, "Bench10kSprites"))
 		return;
 
 	verya::Scene scene("Bench10k");
@@ -99,7 +100,7 @@ TEST_CASE("[M6][Perf] Batched SDF Text draws 50 labels in 1 draw call")
 	verya::VulkanContextDesc desc;
 	desc.headless = true;
 	desc.enableValidation = true;
-	if (!rhi.initialize(desc))
+	if (!verya_test::requireGpuOrSkip(rhi, desc, "BatchedSDFTextTest"))
 		return;
 
 	{

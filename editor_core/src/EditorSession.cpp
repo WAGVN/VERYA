@@ -504,9 +504,16 @@ void EditorSession::play()
 		prePlaySceneSnapshot_ = SceneSerializer::serializeToString(scene_);
 		physics_.clear();
 		particles_.clear();
+		clock_ = Time();
 		lua_.shutdown();
 		lua_.initialize();
-		lua_.bindSubsystems(&scene_, &vfs_, &assetDb_, &input_, &physics_, &audio_, &particles_, nullptr);
+		lua_.bindSubsystems(&scene_, &vfs_, &assetDb_, &input_, &physics_, &audio_, &particles_, &clock_);
+		physics_.setContactCallback([this](const PhysicsContactEvent &ev) {
+			if (scene_.registry().isAlive(ev.entityA))
+				lua_.dispatchCollision(ev.entityA, ev.entityB, ev.isSensor, ev.began);
+			if (scene_.registry().isAlive(ev.entityB))
+				lua_.dispatchCollision(ev.entityB, ev.entityA, ev.isSensor, ev.began);
+		});
 		lua_.startSceneScripts();
 	}
 	playState_ = PlayState::PLAYING;
@@ -524,11 +531,13 @@ void EditorSession::stop()
 	if (playState_ == PlayState::EDITING)
 		return;
 	playState_ = PlayState::EDITING;
+	physics_.setContactCallback(nullptr);
 	physics_.clear();
 	particles_.clear();
+	audio_.stopMusic(0.0f);
 	lua_.shutdown();
 	lua_.initialize();
-	lua_.bindSubsystems(&scene_, &vfs_, &assetDb_, &input_, &physics_, &audio_, &particles_, nullptr);
+	lua_.bindSubsystems(&scene_, &vfs_, &assetDb_, &input_, &physics_, &audio_, &particles_, &clock_);
 	if (!prePlaySceneSnapshot_.empty())
 	{
 		SceneSerializer::deserializeFromString(scene_, prePlaySceneSnapshot_);
@@ -543,6 +552,7 @@ void EditorSession::stepSimulation(float dt)
 	if (playState_ == PlayState::EDITING)
 		play();
 
+	clock_.tick();
 	physics_.step(scene_, dt);
 	lua_.fixedUpdate(dt);
 	PseudoHeightSystem::update(scene_, dt);

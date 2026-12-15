@@ -111,13 +111,8 @@ bool ImGuiNvrhiBackend::initialize(nvrhi::IDevice *device, nvrhi::ICommandList *
 	shutdown();
 	impl_->device = device;
 
-	std::string resolvedDir = shaderDir;
-	if (resolvedDir.empty())
-		resolvedDir = std::filesystem::exists("shaders/imgui_nvrhi.vert") ? "shaders" : (std::string(VERYA_SOURCE_DIR) + "/shaders");
-
-	const std::string cacheDir = resolvedDir + "/.cache";
-	impl_->vertShader = ShaderCompiler::loadShaderFromFile(device, ShaderStage::VERTEX, resolvedDir + "/imgui_nvrhi.vert", cacheDir);
-	impl_->fragShader = ShaderCompiler::loadShaderFromFile(device, ShaderStage::FRAGMENT, resolvedDir + "/imgui_nvrhi.frag", cacheDir);
+	impl_->vertShader = ShaderCompiler::loadShader(device, ShaderStage::VERTEX, "imgui_nvrhi.vert", shaderDir);
+	impl_->fragShader = ShaderCompiler::loadShader(device, ShaderStage::FRAGMENT, "imgui_nvrhi.frag", shaderDir);
 	if (!impl_->vertShader || !impl_->fragShader)
 		return false;
 

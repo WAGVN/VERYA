@@ -44,4 +44,24 @@ uint64 Time::nowMs()
 	return static_cast<uint64>(std::chrono::duration_cast<std::chrono::milliseconds>(dur).count());
 }
 
+uint32 FixedStepRunner::advance(float dt, const std::function<void(float)> &stepFn)
+{
+	if (dt > 0.0f)
+		accumulator_ += dt;
+
+	uint32 steps = 0;
+	while (accumulator_ >= fixedDt_ && steps < maxStepsPerFrame_)
+	{
+		if (stepFn)
+			stepFn(fixedDt_);
+		accumulator_ -= fixedDt_;
+		++steps;
+	}
+
+	if (steps >= maxStepsPerFrame_ && accumulator_ >= fixedDt_)
+		accumulator_ = 0.0f;
+
+	return steps;
+}
+
 }
