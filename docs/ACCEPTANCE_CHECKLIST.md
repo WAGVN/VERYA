@@ -19,12 +19,12 @@ Status Legend: `[x]` Verified & Tested | `[ ]` Pending
 - [x] M1 Unit Tests green (`test_log_crash`, `test_math_coords`, `test_ecs`, `test_scene_serialization`, `test_vulkan_rhi`)
 
 ## Milestone 2 — 2D Core Renderer
-- [ ] Orthographic `Camera2D` (pan, zoom, rotation, pixel-perfect, world/screen, iso/oblique)
-- [ ] Stable 64-bit `SortKey` (`layer -> depth -> Y`) with transparent blending, zero depth buffer
-- [ ] Automatic `SpriteBatch` by texture/material with draw-call telemetry, tint, UV flip, 9-slice stretching
-- [ ] `TextureAtlas` loader & region lookup
-- [ ] Frame `Animation` clips with event frames (footsteps, attack hitboxes)
-- [ ] M2 Unit & GPU Offscreen Tests green
+- [x] Orthographic `Camera2D` (pan, zoom, rotation, pixel-perfect, world/screen, iso/oblique)
+- [x] Stable 64-bit `SortKey` (`layer -> depth -> Y`) with transparent blending, zero depth buffer
+- [x] Automatic `SpriteBatch` by texture/material with draw-call telemetry, tint, UV flip, 9-slice stretching
+- [x] `TextureAtlas` loader & region lookup
+- [x] Frame `Animation` clips with event frames (footsteps, attack hitboxes)
+- [x] M2 Unit & GPU Offscreen Tests green
 
 ## Milestone 3 — 2.5D Presentation
 - [ ] `ParallaxLayer` with independent X/Y scroll factors, repeat modes, infinite scrolling
