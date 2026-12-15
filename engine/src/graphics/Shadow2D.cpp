@@ -126,6 +126,14 @@ bool Shadow2DSystem::initialize(nvrhi::IDevice *device, const std::string &shade
 	return impl_->inputLayout != nullptr && impl_->bindingSet != nullptr;
 }
 
+void Shadow2DSystem::invalidateTargets()
+{
+	if (!impl_)
+		return;
+	impl_->pipeline = nullptr;
+	impl_->cachedFb = nullptr;
+}
+
 void Shadow2DSystem::shutdown()
 {
 	if (!impl_)
@@ -162,9 +170,23 @@ void Shadow2DSystem::submitGroundShadows(
 			if (!tag->active)
 				return;
 		}
-		const auto *tr = reg.tryGet<Transform2DComponent>(entity);
-		if (!tr)
+		const WorldTransform2DComponent *wt = reg.tryGet<WorldTransform2DComponent>(entity);
+		if (wt && !wt->activeInHierarchy)
 			return;
+		const auto *tr = reg.tryGet<Transform2DComponent>(entity);
+		if (!wt && !tr)
+			return;
+		WorldTransform2DComponent computedWt;
+		if (!wt && reg.has<HierarchyComponent>(entity))
+		{
+			computedWt = scene.computeWorldTransform(entity);
+			wt = &computedWt;
+			if (!wt->activeInHierarchy)
+				return;
+		}
+		const Vec2 worldPos = wt ? wt->position : tr->position;
+		const float worldRot = wt ? wt->rotationDeg : tr->rotationDeg;
+		const Vec2 worldScale = wt ? wt->scale : tr->scale;
 
 		float zOffset = 0.0f;
 		if (const auto *ph = reg.tryGet<PseudoHeightComponent>(entity))
@@ -175,9 +197,9 @@ void Shadow2DSystem::submitGroundShadows(
 		const float alphaFade = std::max(0.2f, 1.0f / (1.0f + zOffset * 0.006f));
 
 		SpriteDrawItem item;
-		item.position = tr->position + caster.offset + shadowDir * (zOffset * 0.35f);
+		item.position = worldPos + caster.offset + shadowDir * (zOffset * 0.35f);
 		item.tint = Color(caster.color.r, caster.color.g, caster.color.b, caster.color.a * alphaFade);
-		item.scale = tr->scale;
+		item.scale = worldScale;
 
 		int16 sortLayer = 0;
 		int16 sortDepth = -1;
@@ -191,7 +213,7 @@ void Shadow2DSystem::submitGroundShadows(
 				item.uvRect = spr->uvRect;
 				item.flipX = spr->flipX;
 				item.flipY = !spr->flipY;
-				item.rotationDeg = tr->rotationDeg + shadowDir.x * 20.0f;
+				item.rotationDeg = worldRot + shadowDir.x * 20.0f;
 				sortLayer = spr->layer;
 				yOffset = spr->ySortOffset + 1.0f;
 				if (resolver)
@@ -215,7 +237,7 @@ void Shadow2DSystem::submitGroundShadows(
 			item.sampler = ellipseShadowTex.sampler();
 		}
 
-		item.sortKey = SortKey::make(sortLayer, sortDepth, tr->position.y + yOffset);
+		item.sortKey = SortKey::make(sortLayer, sortDepth, worldPos.y + yOffset);
 		renderer.submitSprite(item);
 	});
 }
@@ -279,26 +301,38 @@ void Shadow2DSystem::renderOccluderMask(
 
 	const Registry &reg = scene.registry();
 	impl_->scratchTriPositions.clear();
+	const Rectf viewBounds = camera.worldBounds();
 
 	reg.each<Light2DComponent>([&](Entity lightEnt, const Light2DComponent &light) {
 		if (!light.enabled || !light.castShadows || light.type == Light2DType::DIRECTIONAL)
 			return;
+		const WorldTransform2DComponent *lightWt = reg.tryGet<WorldTransform2DComponent>(lightEnt);
+		if (lightWt && !lightWt->activeInHierarchy)
+			return;
 		const auto *lightTr = reg.tryGet<Transform2DComponent>(lightEnt);
-		if (!lightTr)
+		if (!lightWt && !lightTr)
+			return;
+		const Vec2 lightPos = lightWt ? lightWt->position : (reg.has<HierarchyComponent>(lightEnt) ? scene.computeWorldTransform(lightEnt).position : lightTr->position);
+		const float lr = std::max(0.0f, light.radius);
+		if ((lightPos.x + lr) < viewBounds.x || (lightPos.x - lr) > (viewBounds.x + viewBounds.w) ||
+		    (lightPos.y + lr) < viewBounds.y || (lightPos.y - lr) > (viewBounds.y + viewBounds.h))
 			return;
 
 		reg.each<ShadowOccluder2DComponent>([&](Entity occEnt, const ShadowOccluder2DComponent &occ) {
 			if (!occ.enabled || occ.vertices.size() < 2)
 				return;
+			const WorldTransform2DComponent *occWt = reg.tryGet<WorldTransform2DComponent>(occEnt);
+			if (occWt && !occWt->activeInHierarchy)
+				return;
 			const auto *occTr = reg.tryGet<Transform2DComponent>(occEnt);
-			const Vec2 offset = occTr ? occTr->position : Vec2(0.0f);
+			const Vec2 offset = occWt ? occWt->position : (reg.has<HierarchyComponent>(occEnt) ? scene.computeWorldTransform(occEnt).position : (occTr ? occTr->position : Vec2(0.0f)));
 
 			impl_->scratchWorldPoly.clear();
 			impl_->scratchWorldPoly.reserve(occ.vertices.size());
 			for (const Vec2 &v : occ.vertices)
 				impl_->scratchWorldPoly.push_back(v + offset);
 
-			projectOccluderGeometry(impl_->scratchWorldPoly, lightTr->position, light.radius * 1.5f, impl_->scratchTriPositions);
+			projectOccluderGeometry(impl_->scratchWorldPoly, lightPos, light.radius * 1.5f, impl_->scratchTriPositions);
 		});
 	});
 

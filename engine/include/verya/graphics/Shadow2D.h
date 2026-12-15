@@ -28,6 +28,7 @@ class Shadow2DSystem
 	Shadow2DSystem &operator=(const Shadow2DSystem &) = delete;
 
 	bool initialize(nvrhi::IDevice *device, const std::string &shaderDir = "");
+	void invalidateTargets();
 	void shutdown();
 
 	/// Submits ground shadows responding to dominant light direction and PseudoHeight zOffset

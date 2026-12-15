@@ -12,6 +12,9 @@
 
 namespace verya {
 
+class VFS;
+class AssetDatabase;
+
 enum class AnimationPlayMode : uint8
 {
 	LOOP = 0,
@@ -54,7 +57,9 @@ class AnimationLibrary
 	const AnimationClip *findClip(const std::string &name) const;
 	bool loadFromJsonString(const std::string &jsonText, const TextureAtlas *atlas = nullptr);
 	bool loadFromFile(const std::string &filePath, const TextureAtlas *atlas = nullptr);
+	bool loadFromVFS(const VFS &vfs, const AssetDatabase &assetDb, const Scene *scene = nullptr, const TextureAtlas *atlas = nullptr);
 	void clear() { clips_.clear(); }
+	size_t clipCount() const { return clips_.size(); }
 
   private:
 	std::unordered_map<std::string, AnimationClip> clips_;

@@ -10,6 +10,7 @@
 #include <verya/ecs/Scene.h>
 #include <verya/editor/CommandBus.h>
 #include <verya/export/GameExporter.h>
+#include <verya/graphics/Animation.h>
 #include <verya/graphics/DebugDraw2D.h>
 #include <verya/graphics/ParticleSystem.h>
 #include <verya/physics/PhysicsWorld2D.h>
@@ -87,6 +88,7 @@ class EditorSession
 	AudioEngine &audio() { return audio_; }
 	LuaEngine &lua() { return lua_; }
 	HotReloadManager &hotReload() { return hotReload_; }
+	AnimationLibrary &animationLibrary() { return animLib_; }
 
 	PlayState playState() const { return playState_; }
 	const std::string &projectDir() const { return projectDir_; }
@@ -113,6 +115,7 @@ class EditorSession
 	PhysicsWorld2D physics_;
 	ParticleSystem particles_;
 	AudioEngine audio_;
+	AnimationLibrary animLib_;
 	Time clock_;
 	LuaEngine lua_;
 	std::string prePlaySceneSnapshot_;

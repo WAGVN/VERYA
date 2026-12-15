@@ -4,6 +4,7 @@
 #include "Components.h"
 #include "Registry.h"
 #include <string>
+#include <unordered_map>
 
 namespace verya {
 
@@ -74,8 +75,20 @@ class Scene
 	/// Finds the primary active Camera2D entity
 	Entity findPrimaryCamera() const;
 
-	/// Sets parent-child relationship cleanly
-	void setParent(Entity child, Entity newParent);
+	/// Sets parent-child relationship cleanly (returns false and rejects cycles)
+	bool setParent(Entity child, Entity newParent);
+
+	/// Rebuilds the O(1) UUID -> Entity lookup index from all alive TagComponents
+	void rebuildUuidIndex();
+
+	/// Registers or updates an entity UUID entry in the fast lookup index
+	void indexEntityUuid(Entity entity, const UUID &uuid);
+
+	/// Propagates HierarchyComponent & TagComponent.active into WorldTransform2DComponent for all entities
+	void updateWorldTransforms();
+
+	/// Computes world transform on demand for a single entity
+	WorldTransform2DComponent computeWorldTransform(Entity entity) const;
 
 	/// Clears all entities and resets environment defaults
 	void clear();
@@ -97,6 +110,7 @@ class Scene
 	Registry registry_;
 	LightingEnvironment lighting_;
 	PostProcessSettings postProcess_;
+	std::unordered_map<UUID, Entity> uuidIndex_;
 };
 
 }

@@ -11,13 +11,9 @@
 #include <verya/graphics/Animation.h>
 #include <verya/graphics/ChunkStreamer.h>
 #include <verya/graphics/Font.h>
-#include <verya/graphics/Lighting2D.h>
 #include <verya/graphics/ParallaxLayer.h>
 #include <verya/graphics/ParticleSystem.h>
-#include <verya/graphics/PostProcess.h>
-#include <verya/graphics/Renderer2D.h>
-#include <verya/graphics/Shadow2D.h>
-#include <verya/graphics/TextRenderer.h>
+#include <verya/graphics/RenderPipeline2D.h>
 #include <verya/graphics/TilemapLoader.h>
 #include <verya/physics/PhysicsWorld2D.h>
 #include <verya/platform/Input.h>
@@ -157,6 +153,9 @@ int main(int argc, char **argv)
 		VERYA_LOG_WARN("Runtime", "No project or verya_game.json found alongside ", verya::Paths::toUtf8(exeDir), "; launching empty smoke scene");
 	}
 
+	if (hasProject)
+		verya::Localization::instance().loadFromVFS(vfs);
+
 	verya::Window window;
 	verya::WindowDesc winDesc;
 	winDesc.title = gameTitle;
@@ -192,24 +191,11 @@ int main(int argc, char **argv)
 
 	int exitCode = 0;
 	{
-		verya::Renderer2D renderer;
-		verya::Shadow2DSystem shadowSys;
-		verya::Lighting2DPass lightingPass;
-		verya::PostProcessPass postProcessPass;
-		verya::TextRenderer textRenderer;
-
-		if (!renderer.initialize(rhi.device(), rhi.commandList()) ||
-		    !shadowSys.initialize(rhi.device()) ||
-		    !lightingPass.initialize(rhi.device(), rhi.commandList()) ||
-		    !postProcessPass.initialize(rhi.device(), rhi.commandList()) ||
-		    !textRenderer.initialize(rhi.device()))
+		verya::RenderPipeline2D pipeline;
+		if (!pipeline.initialize(rhi.device(), rhi.commandList()))
 		{
-			VERYA_LOG_FATAL("Runtime", "Failed to initialize one or more 2D rendering subsystems");
-			textRenderer.shutdown();
-			postProcessPass.shutdown();
-			lightingPass.shutdown();
-			shadowSys.shutdown();
-			renderer.shutdown();
+			VERYA_LOG_FATAL("Runtime", "Failed to initialize RenderPipeline2D");
+			pipeline.shutdown();
 			rhi.shutdown();
 			window.destroy();
 			return 1;
@@ -246,25 +232,6 @@ int main(int argc, char **argv)
 		{
 			VERYA_LOG_FATAL("Runtime", "Failed to create texture upload command list");
 			exitCode = 1;
-		}
-
-		verya::Texture2D ellipseShadowTex;
-		if (exitCode == 0)
-		{
-			const int S = 32;
-			std::vector<verya::uint8> px(S * S * 4, 255);
-			for (int y = 0; y < S; ++y)
-			{
-				for (int x = 0; x < S; ++x)
-				{
-					const float dx = (x + 0.5f - S * 0.5f) / (S * 0.5f);
-					const float dy = (y + 0.5f - S * 0.5f) / (S * 0.5f);
-					const float d = std::sqrt(dx * dx + dy * dy);
-					const float a = std::clamp(1.0f - d * d, 0.0f, 1.0f);
-					px[(y * S + x) * 4 + 3] = static_cast<verya::uint8>(a * 255.0f);
-				}
-			}
-			ellipseShadowTex.createFromRGBA8(rhi.device(), uploadCmd.Get(), S, S, px.data(), verya::TextureFilter::LINEAR, "EllipseShadow");
 		}
 
 		std::unordered_map<std::string, std::unique_ptr<verya::Texture2D>> textureCache;
@@ -384,7 +351,7 @@ int main(int argc, char **argv)
 					}
 					return res;
 				});
-				entry.streamer.submit(renderer, mapOffset);
+				entry.streamer.submit(pipeline.renderer(), mapOffset);
 			});
 		};
 
@@ -411,6 +378,8 @@ int main(int argc, char **argv)
 			VERYA_LOG_WARN("Runtime", "Audio device unavailable; continuing with null/silent audio mode");
 		verya::UISystem ui;
 		verya::AnimationLibrary animLib;
+		if (exitCode == 0 && hasProject)
+			animLib.loadFromVFS(vfs, assetDb, &scene);
 		verya::Time clock;
 		verya::LuaEngine lua;
 
@@ -433,22 +402,6 @@ int main(int argc, char **argv)
 				lua.startSceneScripts();
 			}
 		}
-
-		verya::RenderTarget2D gbufferRT;
-		verya::RenderTarget2D shadowMaskRT;
-		verya::RenderTarget2D litRT;
-		verya::RenderTarget2D finalRT;
-
-		auto ensureRenderTargets = [&](verya::uint32 w, verya::uint32 h) {
-			if (w == 0 || h == 0)
-				return;
-			if (gbufferRT.width() == w && gbufferRT.height() == h)
-				return;
-			gbufferRT.createMRT(rhi.device(), w, h, nvrhi::Format::RGBA16_FLOAT, nvrhi::Format::RGBA8_UNORM, "Runtime_GBuffer");
-			shadowMaskRT.create(rhi.device(), w, h, nvrhi::Format::RGBA8_UNORM, "Runtime_ShadowMask");
-			litRT.create(rhi.device(), w, h, nvrhi::Format::RGBA16_FLOAT, "Runtime_Lit");
-			finalRT.create(rhi.device(), w, h, rhi.swapchainFormat(), "Runtime_Final");
-		};
 
 		verya::FixedStepRunner fixedRunner(1.0f / 60.0f, 5);
 		int frame = 0;
@@ -483,41 +436,39 @@ int main(int argc, char **argv)
 			{
 				const verya::uint32 sw = rhi.swapchainWidth();
 				const verya::uint32 sh = rhi.swapchainHeight();
-				ensureRenderTargets(sw, sh);
+				pipeline.ensureSize(sw, sh, rhi.swapchainFormat());
 
 				verya::Camera2D cam(sw, sh);
 				const verya::Entity camEnt = scene.findPrimaryCamera();
 				if (camEnt.isValid())
 				{
-					cam = verya::Camera2D::fromComponents(
-					    scene.registry().get<verya::Transform2DComponent>(camEnt),
-					    scene.registry().get<verya::Camera2DComponent>(camEnt));
+					const verya::WorldTransform2DComponent camWt = scene.computeWorldTransform(camEnt);
+					verya::Transform2DComponent camWorldTr;
+					camWorldTr.position = camWt.position;
+					camWorldTr.rotationDeg = camWt.rotationDeg;
+					camWorldTr.scale = camWt.scale;
+					cam = verya::Camera2D::fromComponents(camWorldTr, scene.registry().get<verya::Camera2DComponent>(camEnt));
 					cam.setViewportSize(sw, sh);
 				}
 
 				auto *cmd = rhi.commandList();
 				cmd->open();
 
-				renderer.beginScene(cam);
-				verya::ParallaxSystem::submit(scene, cam, renderer, resolveTex);
-				submitTilemaps(scene, cam);
-				verya::Shadow2DSystem::submitGroundShadows(scene, renderer, ellipseShadowTex, resolveTex);
-				renderer.submitScene(scene, resolveTex);
-				particles.submit(scene, renderer, resolveTex);
-				renderer.flush(cmd, gbufferRT.framebuffer(), true, verya::Color(0.08f, 0.10f, 0.14f, 1.0f), true);
+				verya::RenderFrameCallbacks frameCbs;
+				frameCbs.resolveTexture = resolveTex;
+				frameCbs.defaultFont = &defaultFont;
+				frameCbs.submitExtraWorld = [&](verya::Renderer2D &r) {
+					submitTilemaps(scene, cam);
+					particles.submit(scene, r, resolveTex);
+				};
+				frameCbs.renderOverlay = [&](nvrhi::ICommandList *c, nvrhi::IFramebuffer *fb, verya::Renderer2D &r, verya::TextRenderer &tr, verya::SDFFont *f) {
+					ui.render(rhi.device(), c, fb, scene, r, tr, f, sw, sh, resolveTex);
+				};
 
-				shadowSys.renderOccluderMask(cmd, scene, cam, shadowMaskRT);
-				lightingPass.render(cmd, scene, cam, gbufferRT.colorTexture(), gbufferRT.secondaryTexture(), shadowMaskRT.colorTexture(), litRT.framebuffer());
-
-				verya::Vec2 shakeOff;
-				float shakeAng = 0.0f;
-				verya::PostProcessPass::updateShake(scene.postProcess(), dt, static_cast<float>(clock.elapsedTime()), shakeOff, shakeAng);
-				postProcessPass.render(cmd, scene.postProcess(), litRT.colorTexture(), finalRT.framebuffer(), static_cast<float>(clock.elapsedTime()), shakeOff, shakeAng);
-
-				ui.render(rhi.device(), cmd, finalRT.framebuffer(), scene, renderer, textRenderer, &defaultFont, sw, sh, resolveTex);
+				pipeline.renderFrame(rhi.device(), cmd, scene, cam, dt, static_cast<float>(clock.elapsedTime()), frameCbs);
 
 				// Blit finalRT to swapchain backbuffer
-				cmd->copyTexture(rhi.currentBackbuffer(), nvrhi::TextureSlice(), finalRT.colorTexture(), nvrhi::TextureSlice());
+				cmd->copyTexture(rhi.currentBackbuffer(), nvrhi::TextureSlice(), pipeline.finalRT().colorTexture(), nvrhi::TextureSlice());
 
 				cmd->close();
 				rhi.device()->executeCommandList(cmd);
@@ -525,7 +476,7 @@ int main(int argc, char **argv)
 
 				if (!screenshotPath.empty() && ((maxSmokeFrames > 0 && frame == maxSmokeFrames - 1) || (maxSmokeFrames < 0 && frame == 1)))
 				{
-					verya::Renderer2D::saveRenderTargetPNG(rhi.device(), cmd, finalRT, screenshotPath);
+					verya::Renderer2D::saveRenderTargetPNG(rhi.device(), cmd, pipeline.finalRT(), screenshotPath);
 				}
 			}
 
@@ -542,13 +493,8 @@ int main(int argc, char **argv)
 		uuidTexCache.clear();
 		hintTexCache.clear();
 		textureCache.clear();
-		ellipseShadowTex = verya::Texture2D();
 		uploadCmd = nullptr;
-		textRenderer.shutdown();
-		postProcessPass.shutdown();
-		lightingPass.shutdown();
-		shadowSys.shutdown();
-		renderer.shutdown();
+		pipeline.shutdown();
 	}
 
 	rhi.shutdown();

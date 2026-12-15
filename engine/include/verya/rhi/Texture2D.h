@@ -32,6 +32,22 @@ class Texture2D
 	    TextureFilter filter = TextureFilter::LINEAR,
 	    const std::string &debugName = "Texture2D");
 
+	/// Creates a writable single-channel R8_UNORM texture (ideal for dynamic glyph/mask atlases)
+	bool createFromR8(
+	    nvrhi::IDevice *device,
+	    nvrhi::ICommandList *cmdList,
+	    uint32 width,
+	    uint32 height,
+	    const uint8 *pixels,
+	    TextureFilter filter = TextureFilter::LINEAR,
+	    const std::string &debugName = "Texture2D_R8");
+
+	/// Updates an existing R8_UNORM texture in-place without recreating GPU handle
+	bool updateR8(
+	    nvrhi::IDevice *device,
+	    nvrhi::ICommandList *cmdList,
+	    const uint8 *pixels);
+
 	/// Loads an image file (PNG/JPG/BMP/TGA) from disk via stb_image and uploads to GPU
 	bool loadFromFile(
 	    nvrhi::IDevice *device,

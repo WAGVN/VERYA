@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace verya {
 
@@ -60,13 +61,32 @@ b2BodyType toBox2DBodyType(BodyType2D t)
 	return b2_dynamicBody;
 }
 
+struct PhysicsBodyRecord
+{
+	b2Body *body = nullptr;
+	BodyType2D bodyType = BodyType2D::DYNAMIC;
+	bool hasCollider = false;
+	ColliderShape2D shape = ColliderShape2D::BOX;
+	Vec2 halfExtents{ 24.0f, 24.0f };
+	float radius = 24.0f;
+	Vec2 offset{ 0.0f, 0.0f };
+	size_t vertexCount = 0;
+	float density = 1.0f;
+	float friction = 0.3f;
+	float restitution = 0.0f;
+	bool isSensor = false;
+	uint16 categoryBits = 0x0001;
+	uint16 maskBits = 0xFFFF;
+};
+
 }
 
 struct PhysicsWorld2D::Impl
 {
+	using BodyRecord = PhysicsBodyRecord;
 	b2World world{ b2Vec2(0.0f, 0.0f) };
 	VeryaContactListener listener;
-	std::unordered_map<uint64, b2Body *> bodies;
+	std::unordered_map<uint64, BodyRecord> bodies;
 	std::vector<b2Body *> tilemapBodies;
 
 	Impl()
@@ -74,6 +94,89 @@ struct PhysicsWorld2D::Impl
 		world.SetContactListener(&listener);
 	}
 };
+
+namespace {
+
+void destroyAllFixtures(b2Body *body)
+{
+	while (b2Fixture *f = body->GetFixtureList())
+		body->DestroyFixture(f);
+}
+
+void attachColliderFixture(b2Body *body, const Collider2DComponent &col, float ppm)
+{
+	b2FixtureDef fd;
+	fd.density = col.density;
+	fd.friction = col.friction;
+	fd.restitution = col.restitution;
+	fd.isSensor = col.isSensor;
+	fd.filter.categoryBits = col.categoryBits;
+	fd.filter.maskBits = col.maskBits;
+
+	if (col.shape == ColliderShape2D::CIRCLE)
+	{
+		b2CircleShape circle;
+		circle.m_p.Set(col.offset.x / ppm, col.offset.y / ppm);
+		circle.m_radius = std::max(0.05f, col.radius / ppm);
+		fd.shape = &circle;
+		body->CreateFixture(&fd);
+	}
+	else if (col.shape == ColliderShape2D::POLYGON && col.vertices.size() >= 3 && col.vertices.size() <= b2_maxPolygonVertices)
+	{
+		std::vector<b2Vec2> pts;
+		pts.reserve(col.vertices.size());
+		for (const Vec2 &v : col.vertices)
+			pts.emplace_back((v.x + col.offset.x) / ppm, (v.y + col.offset.y) / ppm);
+		b2PolygonShape poly;
+		poly.Set(pts.data(), static_cast<int32>(pts.size()));
+		fd.shape = &poly;
+		body->CreateFixture(&fd);
+	}
+	else
+	{
+		b2PolygonShape box;
+		box.SetAsBox(
+		    std::max(0.05f, col.halfExtents.x / ppm),
+		    std::max(0.05f, col.halfExtents.y / ppm),
+		    b2Vec2(col.offset.x / ppm, col.offset.y / ppm),
+		    0.0f);
+		fd.shape = &box;
+		body->CreateFixture(&fd);
+	}
+}
+
+void recordColliderState(PhysicsBodyRecord &rec, const Collider2DComponent *col)
+{
+	if (!col)
+	{
+		rec.hasCollider = false;
+		rec.vertexCount = 0;
+		return;
+	}
+	rec.hasCollider = true;
+	rec.shape = col->shape;
+	rec.halfExtents = col->halfExtents;
+	rec.radius = col->radius;
+	rec.offset = col->offset;
+	rec.vertexCount = col->vertices.size();
+	rec.density = col->density;
+	rec.friction = col->friction;
+	rec.restitution = col->restitution;
+	rec.isSensor = col->isSensor;
+	rec.categoryBits = col->categoryBits;
+	rec.maskBits = col->maskBits;
+}
+
+bool colliderChanged(const PhysicsBodyRecord &rec, const Collider2DComponent *col)
+{
+	if (rec.hasCollider != (col != nullptr))
+		return true;
+	if (!col)
+		return false;
+	return rec.shape != col->shape || rec.halfExtents != col->halfExtents || std::abs(rec.radius - col->radius) > 1e-4f || rec.offset != col->offset || rec.vertexCount != col->vertices.size() || std::abs(rec.density - col->density) > 1e-4f || std::abs(rec.friction - col->friction) > 1e-4f || std::abs(rec.restitution - col->restitution) > 1e-4f || rec.isSensor != col->isSensor || rec.categoryBits != col->categoryBits || rec.maskBits != col->maskBits;
+}
+
+}
 
 ///////////////////////////////////////////////////////////
 // CONSTRUCTORS and DESTRUCTOR
@@ -116,7 +219,7 @@ void PhysicsWorld2D::step(Scene &scene, float fixedDt, int32 velocityIters, int3
 		const Entity e(static_cast<uint32>(raw & 0xFFFFFFFFU), static_cast<uint32>(raw >> 32));
 		if (!reg.isAlive(e) || !reg.has<RigidBody2DComponent>(e))
 		{
-			impl_->world.DestroyBody(it->second);
+			impl_->world.DestroyBody(it->second.body);
 			it = impl_->bodies.erase(it);
 		}
 		else
@@ -125,14 +228,39 @@ void PhysicsWorld2D::step(Scene &scene, float fixedDt, int32 velocityIters, int3
 		}
 	}
 
-	// 2. Create Box2D bodies for new RigidBody2D entities (pure XY plane)
+	// 2. Create or update Box2D bodies/fixtures & sync Static/Kinematic transforms (pure XY plane)
 	reg.each<RigidBody2DComponent>([&](Entity entity, const RigidBody2DComponent &rb) {
-		if (impl_->bodies.find(entity.raw()) != impl_->bodies.end())
-			return;
-
 		const auto *tr = reg.tryGet<Transform2DComponent>(entity);
 		const Vec2 pos = tr ? tr->position : Vec2(0.0f);
 		const float rotRad = tr ? (tr->rotationDeg * DEG_TO_RAD) : 0.0f;
+		const auto *col = reg.tryGet<Collider2DComponent>(entity);
+
+		auto found = impl_->bodies.find(entity.raw());
+		if (found != impl_->bodies.end())
+		{
+			Impl::BodyRecord &rec = found->second;
+			if (rec.bodyType != rb.bodyType)
+			{
+				rec.body->SetType(toBox2DBodyType(rb.bodyType));
+				rec.bodyType = rb.bodyType;
+			}
+			if (rec.bodyType != BodyType2D::DYNAMIC)
+			{
+				const b2Vec2 curPos = rec.body->GetPosition();
+				const float curAng = rec.body->GetAngle();
+				const b2Vec2 targetPos(pos.x / ppm_, pos.y / ppm_);
+				if (std::abs(curPos.x - targetPos.x) > 1e-4f || std::abs(curPos.y - targetPos.y) > 1e-4f || std::abs(curAng - rotRad) > 1e-4f)
+					rec.body->SetTransform(targetPos, rotRad);
+			}
+			if (colliderChanged(rec, col))
+			{
+				destroyAllFixtures(rec.body);
+				if (col)
+					attachColliderFixture(rec.body, *col, ppm_);
+				recordColliderState(rec, col);
+			}
+			return;
+		}
 
 		b2BodyDef bd;
 		bd.type = toBox2DBodyType(rb.bodyType);
@@ -146,65 +274,32 @@ void PhysicsWorld2D::step(Scene &scene, float fixedDt, int32 velocityIters, int3
 		bd.userData.pointer = static_cast<uintptr_t>(entity.raw());
 
 		b2Body *body = impl_->world.CreateBody(&bd);
-		if (const auto *col = reg.tryGet<Collider2DComponent>(entity))
-		{
-			b2FixtureDef fd;
-			fd.density = col->density;
-			fd.friction = col->friction;
-			fd.restitution = col->restitution;
-			fd.isSensor = col->isSensor;
-			fd.filter.categoryBits = col->categoryBits;
-			fd.filter.maskBits = col->maskBits;
+		if (col)
+			attachColliderFixture(body, *col, ppm_);
 
-			if (col->shape == ColliderShape2D::CIRCLE)
-			{
-				b2CircleShape circle;
-				circle.m_p.Set(col->offset.x / ppm_, col->offset.y / ppm_);
-				circle.m_radius = std::max(0.05f, col->radius / ppm_);
-				fd.shape = &circle;
-				body->CreateFixture(&fd);
-			}
-			else if (col->shape == ColliderShape2D::POLYGON && col->vertices.size() >= 3 && col->vertices.size() <= b2_maxPolygonVertices)
-			{
-				std::vector<b2Vec2> pts;
-				pts.reserve(col->vertices.size());
-				for (const Vec2 &v : col->vertices)
-					pts.emplace_back((v.x + col->offset.x) / ppm_, (v.y + col->offset.y) / ppm_);
-				b2PolygonShape poly;
-				poly.Set(pts.data(), static_cast<int32>(pts.size()));
-				fd.shape = &poly;
-				body->CreateFixture(&fd);
-			}
-			else
-			{
-				b2PolygonShape box;
-				box.SetAsBox(
-				    std::max(0.05f, col->halfExtents.x / ppm_),
-				    std::max(0.05f, col->halfExtents.y / ppm_),
-				    b2Vec2(col->offset.x / ppm_, col->offset.y / ppm_),
-				    0.0f);
-				fd.shape = &box;
-				body->CreateFixture(&fd);
-			}
-		}
-
-		impl_->bodies[entity.raw()] = body;
+		Impl::BodyRecord rec;
+		rec.body = body;
+		rec.bodyType = rb.bodyType;
+		recordColliderState(rec, col);
+		impl_->bodies[entity.raw()] = rec;
 	});
 
 	// 3. Step simulation
 	if (fixedDt > 0.0f)
 		impl_->world.Step(fixedDt, velocityIters, positionIters);
 
-	// 4. Sync Box2D XY positions back to Transform2DComponent (PseudoHeight zOffset remains independent!)
+	// 4. Sync DYNAMIC Box2D XY positions back to Transform2DComponent (Static/Kinematic remain ECS-driven; PseudoHeight remains independent)
 	for (const auto &kv : impl_->bodies)
 	{
+		if (kv.second.bodyType != BodyType2D::DYNAMIC)
+			continue;
 		const uint64 raw = kv.first;
 		const Entity e(static_cast<uint32>(raw & 0xFFFFFFFFU), static_cast<uint32>(raw >> 32));
 		if (auto *tr = reg.tryGet<Transform2DComponent>(e))
 		{
-			const b2Vec2 p = kv.second->GetPosition();
+			const b2Vec2 p = kv.second.body->GetPosition();
 			tr->position = Vec2(p.x * ppm_, p.y * ppm_);
-			tr->rotationDeg = kv.second->GetAngle() * RAD_TO_DEG;
+			tr->rotationDeg = kv.second.body->GetAngle() * RAD_TO_DEG;
 		}
 	}
 
@@ -257,8 +352,8 @@ void PhysicsWorld2D::clear()
 	clearTilemapColliders();
 	for (auto &kv : impl_->bodies)
 	{
-		if (kv.second)
-			impl_->world.DestroyBody(kv.second);
+		if (kv.second.body)
+			impl_->world.DestroyBody(kv.second.body);
 	}
 	impl_->bodies.clear();
 }
@@ -266,49 +361,49 @@ void PhysicsWorld2D::clear()
 void PhysicsWorld2D::setLinearVelocity(Entity entity, const Vec2 &vel)
 {
 	auto it = impl_->bodies.find(entity.raw());
-	if (it != impl_->bodies.end())
+	if (it != impl_->bodies.end() && it->second.body)
 	{
-		it->second->SetAwake(true);
-		it->second->SetLinearVelocity(b2Vec2(vel.x / ppm_, vel.y / ppm_));
+		it->second.body->SetAwake(true);
+		it->second.body->SetLinearVelocity(b2Vec2(vel.x / ppm_, vel.y / ppm_));
 	}
 }
 
 Vec2 PhysicsWorld2D::getLinearVelocity(Entity entity) const
 {
 	auto it = impl_->bodies.find(entity.raw());
-	if (it == impl_->bodies.end())
+	if (it == impl_->bodies.end() || !it->second.body)
 		return Vec2(0.0f);
-	const b2Vec2 v = it->second->GetLinearVelocity();
+	const b2Vec2 v = it->second.body->GetLinearVelocity();
 	return Vec2(v.x * ppm_, v.y * ppm_);
 }
 
 void PhysicsWorld2D::applyForce(Entity entity, const Vec2 &force)
 {
 	auto it = impl_->bodies.find(entity.raw());
-	if (it != impl_->bodies.end())
+	if (it != impl_->bodies.end() && it->second.body)
 	{
-		it->second->SetAwake(true);
-		it->second->ApplyForceToCenter(b2Vec2(force.x / ppm_, force.y / ppm_), true);
+		it->second.body->SetAwake(true);
+		it->second.body->ApplyForceToCenter(b2Vec2(force.x / ppm_, force.y / ppm_), true);
 	}
 }
 
 void PhysicsWorld2D::applyImpulse(Entity entity, const Vec2 &impulse)
 {
 	auto it = impl_->bodies.find(entity.raw());
-	if (it != impl_->bodies.end())
+	if (it != impl_->bodies.end() && it->second.body)
 	{
-		it->second->SetAwake(true);
-		it->second->ApplyLinearImpulseToCenter(b2Vec2(impulse.x / ppm_, impulse.y / ppm_), true);
+		it->second.body->SetAwake(true);
+		it->second.body->ApplyLinearImpulseToCenter(b2Vec2(impulse.x / ppm_, impulse.y / ppm_), true);
 	}
 }
 
 void PhysicsWorld2D::setTransform(Entity entity, const Vec2 &worldPos, float rotationDeg)
 {
 	auto it = impl_->bodies.find(entity.raw());
-	if (it != impl_->bodies.end())
+	if (it != impl_->bodies.end() && it->second.body)
 	{
-		it->second->SetTransform(b2Vec2(worldPos.x / ppm_, worldPos.y / ppm_), rotationDeg * DEG_TO_RAD);
-		it->second->SetAwake(true);
+		it->second.body->SetTransform(b2Vec2(worldPos.x / ppm_, worldPos.y / ppm_), rotationDeg * DEG_TO_RAD);
+		it->second.body->SetAwake(true);
 	}
 }
 
@@ -349,6 +444,7 @@ std::vector<Entity> PhysicsWorld2D::overlapAABB(const Rectf &worldRect, uint16 m
 	struct QueryCb final : public b2QueryCallback
 	{
 		std::vector<Entity> entities;
+		std::unordered_set<uint64> seen;
 		uint16 mask = 0xFFFF;
 
 		bool ReportFixture(b2Fixture *fixture) override
@@ -357,7 +453,7 @@ std::vector<Entity> PhysicsWorld2D::overlapAABB(const Rectf &worldRect, uint16 m
 				return true;
 			const uint64 raw = static_cast<uint64>(fixture->GetBody()->GetUserData().pointer);
 			const Entity e(static_cast<uint32>(raw & 0xFFFFFFFFU), static_cast<uint32>(raw >> 32));
-			if (e.isValid() && std::find(entities.begin(), entities.end(), e) == entities.end())
+			if (e.isValid() && seen.insert(raw).second)
 				entities.push_back(e);
 			return true;
 		}

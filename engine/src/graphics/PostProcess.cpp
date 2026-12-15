@@ -84,6 +84,15 @@ bool PostProcessPass::initialize(nvrhi::IDevice *device, nvrhi::ICommandList * /
 	return impl_->bindingLayout != nullptr && impl_->ubo != nullptr && impl_->sampler != nullptr;
 }
 
+void PostProcessPass::invalidateTargets()
+{
+	if (!impl_)
+		return;
+	impl_->bindingSets.clear();
+	impl_->pipeline = nullptr;
+	impl_->cachedFb = nullptr;
+}
+
 void PostProcessPass::shutdown()
 {
 	if (!impl_)

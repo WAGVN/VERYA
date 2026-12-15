@@ -751,7 +751,11 @@ bool VulkanContext::endFrame()
 void VulkanContext::waitIdle()
 {
 	if (impl_->device != VK_NULL_HANDLE)
+	{
 		VULKAN_HPP_DEFAULT_DISPATCHER.vkDeviceWaitIdle(impl_->device);
+		if (impl_->nvrhiDevice)
+			impl_->nvrhiDevice->runGarbageCollection();
+	}
 }
 
 bool VulkanContext::isValid() const

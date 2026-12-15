@@ -7,11 +7,7 @@
 #include <verya/graphics/Camera2D.h>
 #include <verya/graphics/ChunkStreamer.h>
 #include <verya/graphics/Font.h>
-#include <verya/graphics/Lighting2D.h>
-#include <verya/graphics/PostProcess.h>
-#include <verya/graphics/Renderer2D.h>
-#include <verya/graphics/Shadow2D.h>
-#include <verya/graphics/TextRenderer.h>
+#include <verya/graphics/RenderPipeline2D.h>
 #include <verya/graphics/Tilemap.h>
 #include <verya/platform/Window.h>
 #include <verya/rhi/RenderTarget2D.h>
@@ -61,13 +57,8 @@ class EditorApp
 	Window window_;
 	VulkanContext rhi_;
 	ImGuiNvrhiBackend imguiBackend_;
-	Renderer2D renderer_;
-	Shadow2DSystem shadowSys_;
-	Lighting2DPass lightingPass_;
-	PostProcessPass postProcessPass_;
-	TextRenderer textRenderer_;
+	RenderPipeline2D pipeline_;
 	std::unique_ptr<SDFFont> defaultFont_;
-	Texture2D ellipseShadowTex_;
 	nvrhi::CommandListHandle uploadCmd_;
 
 	std::unordered_map<std::string, std::unique_ptr<Texture2D>> textureCache_;
@@ -75,10 +66,6 @@ class EditorApp
 	std::unordered_map<std::string, Texture2D *> hintTexCache_;
 	std::unordered_map<uint64, CachedTilemap> tilemapCache_;
 
-	RenderTarget2D viewportGBuffer_;
-	RenderTarget2D viewportShadow_;
-	RenderTarget2D viewportLit_;
-	RenderTarget2D viewportFinal_;
 	RenderTarget2D screenshotRT_;
 	uint32 desiredVpW_ = 800;
 	uint32 desiredVpH_ = 600;

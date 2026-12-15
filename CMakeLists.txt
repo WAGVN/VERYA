@@ -126,6 +126,15 @@ verya_configure_target(verya_runtime)
 target_link_libraries(verya_runtime PRIVATE verya_core)
 
 # ==============================================================================
+# verya_bench (Headless GPU/CPU Performance Benchmark CLI)
+# ==============================================================================
+add_executable(verya_bench
+	"${CMAKE_CURRENT_SOURCE_DIR}/tools/bench/main.cpp"
+)
+verya_configure_target(verya_bench)
+target_link_libraries(verya_bench PRIVATE verya_core)
+
+# ==============================================================================
 # Editor Core, Editor GUI & CLI
 # ==============================================================================
 if(VERYA_BUILD_EDITOR)

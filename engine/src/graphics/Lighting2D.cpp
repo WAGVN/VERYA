@@ -123,6 +123,15 @@ bool Lighting2DPass::initialize(nvrhi::IDevice *device, nvrhi::ICommandList *cmd
 	return impl_->bindingLayout != nullptr && impl_->ubo != nullptr && impl_->sampler != nullptr;
 }
 
+void Lighting2DPass::invalidateTargets()
+{
+	if (!impl_)
+		return;
+	impl_->bindingSets.clear();
+	impl_->pipeline = nullptr;
+	impl_->cachedFb = nullptr;
+}
+
 void Lighting2DPass::shutdown()
 {
 	if (!impl_)
@@ -170,8 +179,21 @@ void Lighting2DPass::render(
 			if (!tag->active)
 				return;
 		}
+		const WorldTransform2DComponent *wt = reg.tryGet<WorldTransform2DComponent>(entity);
+		if (wt && !wt->activeInHierarchy)
+			return;
 		const auto *tr = reg.tryGet<Transform2DComponent>(entity);
-		const Vec2 pos = tr ? tr->position : Vec2(0.0f);
+		const Vec2 pos = wt ? wt->position : (reg.has<HierarchyComponent>(entity) ? scene.computeWorldTransform(entity).position : (tr ? tr->position : Vec2(0.0f)));
+
+		// D3 Light frustum culling for point/spot lights
+		if (light.type != Light2DType::DIRECTIONAL)
+		{
+			const float r = std::max(0.0f, light.radius);
+			if ((pos.x + r) < bounds.x || (pos.x - r) > (bounds.x + bounds.w) ||
+			    (pos.y + r) < bounds.y || (pos.y - r) > (bounds.y + bounds.h))
+				return;
+		}
+
 		const float dirLen = glm::length(light.direction);
 		const Vec2 normDir = (dirLen > 0.0001f) ? (light.direction / dirLen) : Vec2(0.0f, -1.0f);
 

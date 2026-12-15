@@ -87,6 +87,8 @@ class Log
 	std::unordered_map<std::string, LogLevel> moduleLevels_;
 	std::vector<std::pair<uint32, LogSinkCallback>> sinks_;
 	std::vector<LogEntry> recent_;
+	size_t recentHead_ = 0;
+	size_t recentCount_ = 0;
 	uint32 nextSinkId_ = 1;
 	size_t maxRecentEntries_ = 512;
 	bool consoleEnabled_ = true;

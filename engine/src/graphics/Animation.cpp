@@ -1,9 +1,13 @@
 #include <verya/graphics/Animation.h>
+#include <verya/assets/AssetDatabase.h>
+#include <verya/assets/VFS.h>
 #include <verya/core/Log.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
+#include <cctype>
 #include <fstream>
 #include <sstream>
+#include <unordered_set>
 
 namespace verya {
 
@@ -100,6 +104,65 @@ bool AnimationLibrary::loadFromFile(const std::string &filePath, const TextureAt
 	std::ostringstream oss;
 	oss << in.rdbuf();
 	return loadFromJsonString(oss.str(), atlas);
+}
+
+bool AnimationLibrary::loadFromVFS(const VFS &vfs, const AssetDatabase &assetDb, const Scene *scene, const TextureAtlas *atlas)
+{
+	std::vector<std::string> candidates;
+	std::unordered_set<std::string> seen;
+	auto addCandidate = [&](const std::string &path) {
+		const std::string norm = VFS::normalizePath(path);
+		if (norm.empty() || !seen.insert(norm).second)
+			return;
+		candidates.push_back(norm);
+	};
+
+	if (scene)
+	{
+		scene->registry().each<AnimatorComponent>([&](Entity, const AnimatorComponent &anim) {
+			const std::string resolved = assetDb.resolvePath(anim.atlas);
+			if (!resolved.empty())
+				addCandidate(resolved);
+		});
+	}
+
+	for (const AssetRecord &rec : assetDb.allRecords())
+	{
+		std::string lower = rec.virtualPath;
+		std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) {
+			return static_cast<char>(std::tolower(c));
+		});
+		if (rec.type == AssetType::ATLAS || lower.ends_with(".anim.json") || lower.ends_with(".clips.json"))
+			addCandidate(rec.virtualPath);
+	}
+
+	for (const std::string &f : vfs.listFiles("assets/animations"))
+		addCandidate(f);
+	for (const std::string &f : vfs.listFiles("animations"))
+		addCandidate(f);
+
+	bool anyLoaded = false;
+	for (const std::string &path : candidates)
+	{
+		if (path.size() < 5 || path.compare(path.size() - 5, 5, ".json") != 0)
+			continue;
+		std::string text;
+		if (!vfs.readString(path, text))
+			continue;
+		try
+		{
+			const nlohmann::json doc = nlohmann::json::parse(text);
+			if (doc.contains("clips") && doc["clips"].is_object())
+			{
+				if (loadFromJsonString(text, atlas))
+					anyLoaded = true;
+			}
+		}
+		catch (...)
+		{
+		}
+	}
+	return anyLoaded;
 }
 
 void AnimationSystem::update(Scene &scene, const AnimationLibrary &library, float dt, const AnimationEventCallback &onEvent)

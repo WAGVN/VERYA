@@ -252,6 +252,14 @@ bool Renderer2D::initialize(nvrhi::IDevice *device, nvrhi::ICommandList *cmdList
 	return impl_->inputLayout != nullptr && impl_->bindingLayout != nullptr && impl_->cameraCB != nullptr;
 }
 
+void Renderer2D::invalidateTargets()
+{
+	if (!impl_)
+		return;
+	impl_->pipelines.clear();
+	impl_->bindingSets.clear();
+}
+
 void Renderer2D::shutdown()
 {
 	if (!impl_)
@@ -317,9 +325,25 @@ void Renderer2D::submitScene(const Scene &scene, const TextureResolverFn &resolv
 			if (!tag->active)
 				return;
 		}
-		const auto *tr = reg.tryGet<Transform2DComponent>(entity);
-		if (!tr)
+		const WorldTransform2DComponent *wt = reg.tryGet<WorldTransform2DComponent>(entity);
+		const Transform2DComponent *tr = reg.tryGet<Transform2DComponent>(entity);
+		if (!wt && !tr)
 			return;
+		if (wt && !wt->activeInHierarchy)
+			return;
+
+		WorldTransform2DComponent computedWt;
+		if (!wt && reg.has<HierarchyComponent>(entity))
+		{
+			computedWt = scene.computeWorldTransform(entity);
+			wt = &computedWt;
+			if (!wt->activeInHierarchy)
+				return;
+		}
+
+		const Vec2 worldPos = wt ? wt->position : tr->position;
+		const float worldRot = wt ? wt->rotationDeg : tr->rotationDeg;
+		const Vec2 worldScale = wt ? wt->scale : tr->scale;
 
 		const auto *ph = reg.tryGet<PseudoHeightComponent>(entity);
 		const float zOffset = ph ? ph->zOffset : 0.0f;
@@ -327,9 +351,9 @@ void Renderer2D::submitScene(const Scene &scene, const TextureResolverFn &resolv
 		if (frustumCullEnabled_)
 		{
 			const float hScale = ph ? (1.0f + std::max(0.0f, zOffset) * ph->heightScaleFactor) : 1.0f;
-			const float maxExtent = 0.85f * std::max(std::abs(spr.size.x * tr->scale.x), std::abs(spr.size.y * tr->scale.y)) * hScale;
-			const float cx = tr->position.x;
-			const float cy = tr->position.y + zOffset;
+			const float maxExtent = 0.85f * std::max(std::abs(spr.size.x * worldScale.x), std::abs(spr.size.y * worldScale.y)) * hScale;
+			const float cx = worldPos.x;
+			const float cy = worldPos.y + zOffset;
 			if ((cx + maxExtent) < minViewX || (cx - maxExtent) > maxViewX ||
 			    (cy + maxExtent) < minViewY || (cy - maxExtent) > maxViewY)
 			{
@@ -339,9 +363,9 @@ void Renderer2D::submitScene(const Scene &scene, const TextureResolverFn &resolv
 		}
 
 		SpriteDrawItem item;
-		item.position = tr->position;
-		item.rotationDeg = tr->rotationDeg;
-		item.scale = tr->scale;
+		item.position = worldPos;
+		item.rotationDeg = worldRot;
+		item.scale = worldScale;
 		item.size = spr.size;
 		item.pivot = spr.pivot;
 		item.tint = spr.tint;
@@ -367,7 +391,7 @@ void Renderer2D::submitScene(const Scene &scene, const TextureResolverFn &resolv
 			item.texturePixelSize = tex.pixelSize;
 		}
 
-		item.sortKey = SortKey::make(spr.layer, spr.depth, tr->position.y + spr.ySortOffset);
+		item.sortKey = SortKey::make(spr.layer, spr.depth, worldPos.y + spr.ySortOffset);
 		submitSprite(item);
 	});
 	batch_.setCulledCount(culled);

@@ -8,6 +8,8 @@
 
 namespace verya {
 
+class VFS;
+
 /// Supported UI & game languages
 enum class Language : uint8
 {
@@ -37,6 +39,8 @@ class Localization
 
 	/// Loads translations from a JSON string (`{"en": {...}, "zh-CN": {...}}`)
 	bool loadFromJsonString(const std::string &jsonText);
+	/// Loads localization JSON files discovered via VFS (bilingual maps or per-locale files)
+	bool loadFromVFS(const VFS &vfs, const std::string &baseDir = "assets/localization");
 
 	/// Translates a key for the current language (returns key itself if missing)
 	std::string get(const std::string &key) const;

@@ -95,6 +95,15 @@ bool TextRenderer::initialize(nvrhi::IDevice *device, const std::string &shaderD
 	return impl_->inputLayout != nullptr && impl_->bindingLayout != nullptr && impl_->cameraCB != nullptr;
 }
 
+void TextRenderer::invalidateTargets()
+{
+	if (!impl_)
+		return;
+	impl_->bindingSets.clear();
+	impl_->pipeline = nullptr;
+	impl_->cachedFb = nullptr;
+}
+
 void TextRenderer::shutdown()
 {
 	if (!impl_)

@@ -124,42 +124,45 @@ int EditorApp::run(int argc, char **argv)
 	ImGui_ImplGlfw_InitForVulkan(window_.nativeHandle(), true);
 
 	{
-		renderer_.initialize(rhi_.device(), rhi_.commandList());
-		shadowSys_.initialize(rhi_.device());
-		lightingPass_.initialize(rhi_.device(), rhi_.commandList());
-		postProcessPass_.initialize(rhi_.device(), rhi_.commandList());
-		textRenderer_.initialize(rhi_.device());
+		pipeline_.initialize(rhi_.device(), rhi_.commandList());
 		imguiBackend_.initialize(rhi_.device(), rhi_.commandList());
 		defaultFont_ = std::make_unique<SDFFont>();
 		defaultFont_->loadFromFile("", 28.0f, 1024);
 		uploadCmd_ = rhi_.device()->createCommandList();
 
-		{
-			const int S = 32;
-			std::vector<uint8> px(S * S * 4, 255);
-			for (int y = 0; y < S; ++y)
-			{
-				for (int x = 0; x < S; ++x)
-				{
-					const float dx = (x + 0.5f - S * 0.5f) / (S * 0.5f);
-					const float dy = (y + 0.5f - S * 0.5f) / (S * 0.5f);
-					const float d = std::sqrt(dx * dx + dy * dy);
-					const float a = std::clamp(1.0f - d * d, 0.0f, 1.0f);
-					px[(y * S + x) * 4 + 3] = static_cast<uint8>(a * 255.0f);
-				}
-			}
-			ellipseShadowTex_.createFromRGBA8(rhi_.device(), uploadCmd_.Get(), S, S, px.data(), TextureFilter::LINEAR, "EditorEllipseShadow");
-		}
-
 		ensureViewportRenderTargets(desiredVpW_, desiredVpH_);
 
 		int frame = 0;
+		float hotReloadAccum = 0.0f;
 		while (!window_.shouldClose())
 		{
 			window_.pollEvents();
 			const float dt = clock_.tick();
 			frameTimeHistory_[frameHistoryIdx_] = dt * 1000.0f;
 			frameHistoryIdx_ = (frameHistoryIdx_ + 1) % frameTimeHistory_.size();
+
+			hotReloadAccum += dt;
+			if (hotReloadAccum >= 0.25f)
+			{
+				hotReloadAccum = 0.0f;
+				session_.hotReload().poll(session_.assetDb(), nullptr, [&](const std::string &vpath, AssetType type) {
+					const std::string norm = VFS::normalizePath(vpath);
+					if (type == AssetType::TEXTURE)
+					{
+						rhi_.waitIdle();
+						textureCache_.erase(norm);
+						hintTexCache_.erase(vpath);
+						hintTexCache_.erase(norm);
+						const UUID u = session_.assetDb().findUuidByPath(norm);
+						if (u.isValid())
+							uuidTexCache_.erase(u);
+					}
+					else if (type == AssetType::SCRIPT)
+					{
+						session_.lua().reloadScript(norm);
+					}
+				});
+			}
 
 			if (window_.consumeResizedFlag() && !window_.isMinimized())
 				rhi_.resizeSwapchain(window_.framebufferWidth(), window_.framebufferHeight());
@@ -196,45 +199,43 @@ int EditorApp::run(int argc, char **argv)
 				auto *cmd = rhi_.commandList();
 				cmd->open();
 
-				auto texResolver = [this](const AssetRef &a, const AssetRef &n) {
+				// 1. Render Scene into offscreen Viewport RenderTarget2D via unified RenderPipeline2D
+				editorCamera_.setViewportSize(pipeline_.finalRT().width(), pipeline_.finalRT().height());
+				RenderFrameCallbacks frameCbs;
+				frameCbs.resolveTexture = [this](const AssetRef &a, const AssetRef &n) {
 					return resolveEditorTexture(a, n);
 				};
-
-				// 1. Render Scene into offscreen Viewport RenderTarget2D
-				editorCamera_.setViewportSize(viewportFinal_.width(), viewportFinal_.height());
-				renderer_.beginScene(editorCamera_);
-				ParallaxSystem::submit(session_.scene(), editorCamera_, renderer_, texResolver);
-				submitEditorTilemaps();
-				Shadow2DSystem::submitGroundShadows(session_.scene(), renderer_, ellipseShadowTex_, texResolver);
-				renderer_.submitScene(session_.scene(), texResolver);
-				session_.particles().submit(session_.scene(), renderer_, texResolver);
-				if (showGrid_)
-				{
-					const Rectf bounds = editorCamera_.worldBounds();
-					const float step = 64.0f;
-					const int minX = static_cast<int>(std::floor(bounds.x / step));
-					const int maxX = static_cast<int>(std::ceil((bounds.x + bounds.w) / step));
-					const int minY = static_cast<int>(std::floor(bounds.y / step));
-					const int maxY = static_cast<int>(std::ceil((bounds.y + bounds.h) / step));
-					for (int gx = minX; gx <= maxX; ++gx)
+				frameCbs.defaultFont = defaultFont_.get();
+				frameCbs.clearColor = Color(0.08f, 0.10f, 0.14f, 1.0f);
+				frameCbs.submitExtraWorld = [this](Renderer2D &r) {
+					submitEditorTilemaps();
+					session_.particles().submit(session_.scene(), r, [this](const AssetRef &a, const AssetRef &n) {
+						return resolveEditorTexture(a, n);
+					});
+					if (showGrid_)
 					{
-						const float wx = gx * step;
-						const Color col = (gx == 0) ? Color(0.28f, 0.56f, 0.34f, 0.45f) : Color(1.0f, 1.0f, 1.0f, 0.08f);
-						DebugDraw2D::drawLine(renderer_, Vec2(wx, bounds.y), Vec2(wx, bounds.y + bounds.h), col, 1.0f, -90);
+						const Rectf bounds = editorCamera_.worldBounds();
+						const float step = 64.0f;
+						const int minX = static_cast<int>(std::floor(bounds.x / step));
+						const int maxX = static_cast<int>(std::ceil((bounds.x + bounds.w) / step));
+						const int minY = static_cast<int>(std::floor(bounds.y / step));
+						const int maxY = static_cast<int>(std::ceil((bounds.y + bounds.h) / step));
+						for (int gx = minX; gx <= maxX; ++gx)
+						{
+							const float wx = gx * step;
+							const Color col = (gx == 0) ? Color(0.28f, 0.56f, 0.34f, 0.45f) : Color(1.0f, 1.0f, 1.0f, 0.08f);
+							DebugDraw2D::drawLine(r, Vec2(wx, bounds.y), Vec2(wx, bounds.y + bounds.h), col, 1.0f, -90);
+						}
+						for (int gy = minY; gy <= maxY; ++gy)
+						{
+							const float wy = gy * step;
+							const Color col = (gy == 0) ? Color(0.68f, 0.28f, 0.28f, 0.45f) : Color(1.0f, 1.0f, 1.0f, 0.08f);
+							DebugDraw2D::drawLine(r, Vec2(bounds.x, wy), Vec2(bounds.x + bounds.w, wy), col, 1.0f, -90);
+						}
 					}
-					for (int gy = minY; gy <= maxY; ++gy)
-					{
-						const float wy = gy * step;
-						const Color col = (gy == 0) ? Color(0.68f, 0.28f, 0.28f, 0.45f) : Color(1.0f, 1.0f, 1.0f, 0.08f);
-						DebugDraw2D::drawLine(renderer_, Vec2(bounds.x, wy), Vec2(bounds.x + bounds.w, wy), col, 1.0f, -90);
-					}
-				}
-				DebugDraw2D::submitSceneDebug(session_.scene(), editorCamera_, session_.debugDrawFlags(), renderer_);
-				renderer_.flush(cmd, viewportGBuffer_.framebuffer(), true, Color(0.08f, 0.10f, 0.14f, 1.0f), true);
-
-				shadowSys_.renderOccluderMask(cmd, session_.scene(), editorCamera_, viewportShadow_);
-				lightingPass_.render(cmd, session_.scene(), editorCamera_, viewportGBuffer_.colorTexture(), viewportGBuffer_.secondaryTexture(), viewportShadow_.colorTexture(), viewportLit_.framebuffer());
-				postProcessPass_.render(cmd, session_.scene().postProcess(), viewportLit_.colorTexture(), viewportFinal_.framebuffer(), static_cast<float>(clock_.elapsedTime()));
+					DebugDraw2D::submitSceneDebug(session_.scene(), editorCamera_, session_.debugDrawFlags(), r);
+				};
+				pipeline_.renderFrame(rhi_.device(), cmd, session_.scene(), editorCamera_, dt, static_cast<float>(clock_.elapsedTime()), frameCbs);
 
 				// 2. Render ImGui docking UI (directly to RGBA8 capture target if taking screenshot, else backbuffer)
 				const bool captureThisFrame = !screenshotPath.empty() && ((smokeFrames > 0 && frame == smokeFrames - 1) || (smokeFrames < 0 && frame == 2));
@@ -272,20 +273,11 @@ int EditorApp::run(int argc, char **argv)
 		uuidTexCache_.clear();
 		hintTexCache_.clear();
 		textureCache_.clear();
-		ellipseShadowTex_ = Texture2D();
 		uploadCmd_ = nullptr;
 		defaultFont_.reset();
 		screenshotRT_ = RenderTarget2D();
-		viewportFinal_ = RenderTarget2D();
-		viewportLit_ = RenderTarget2D();
-		viewportShadow_ = RenderTarget2D();
-		viewportGBuffer_ = RenderTarget2D();
 		imguiBackend_.shutdown();
-		textRenderer_.shutdown();
-		postProcessPass_.shutdown();
-		lightingPass_.shutdown();
-		shadowSys_.shutdown();
-		renderer_.shutdown();
+		pipeline_.shutdown();
 	}
 
 	ImGui_ImplGlfw_Shutdown();
@@ -377,14 +369,11 @@ void EditorApp::ensureViewportRenderTargets(uint32 w, uint32 h)
 {
 	const uint32 cw = std::clamp(w, 64u, 4096u);
 	const uint32 ch = std::clamp(h, 64u, 4096u);
-	if (viewportFinal_.isValid() && viewportFinal_.width() == cw && viewportFinal_.height() == ch)
+	if (pipeline_.finalRT().isValid() && pipeline_.finalRT().width() == cw && pipeline_.finalRT().height() == ch)
 		return;
 
 	rhi_.waitIdle();
-	viewportGBuffer_.createMRT(rhi_.device(), cw, ch, nvrhi::Format::RGBA16_FLOAT, nvrhi::Format::RGBA8_UNORM, "Ed_GBuf");
-	viewportShadow_.create(rhi_.device(), cw, ch, nvrhi::Format::RGBA8_UNORM, "Ed_Shadow");
-	viewportLit_.create(rhi_.device(), cw, ch, nvrhi::Format::RGBA16_FLOAT, "Ed_Lit");
-	viewportFinal_.create(rhi_.device(), cw, ch, nvrhi::Format::RGBA8_UNORM, "Ed_Final");
+	pipeline_.ensureSize(cw, ch, nvrhi::Format::RGBA8_UNORM);
 }
 
 Texture2D *EditorApp::loadTextureByPath(const std::string &vpath)
@@ -495,7 +484,7 @@ void EditorApp::submitEditorTilemaps()
 			}
 			return res;
 		});
-		entry.streamer.submit(renderer_, mapOffset);
+		entry.streamer.submit(pipeline_.renderer(), mapOffset);
 	});
 }
 
@@ -583,7 +572,7 @@ void EditorApp::drawViewportPanel()
 			editorCamera_.setZoom(1.0f);
 		}
 		ImGui::SameLine();
-		const auto &st = renderer_.lastStats();
+		const auto &st = pipeline_.renderer().lastStats();
 		ImGui::TextDisabled("| Zoom %.0f%% | DC: %u | Quads: %u (Culled: %u)", editorCamera_.zoom() * 100.0f, st.drawCalls, st.emittedQuads, st.culledSprites);
 
 		const ImVec2 avail = ImGui::GetContentRegionAvail();
@@ -593,10 +582,10 @@ void EditorApp::drawViewportPanel()
 			desiredVpH_ = static_cast<uint32>(avail.y);
 		}
 
-		if (avail.x > 4.0f && avail.y > 4.0f && viewportFinal_.colorTexture())
+		if (avail.x > 4.0f && avail.y > 4.0f && pipeline_.finalRT().colorTexture())
 		{
 			const ImVec2 imgMin = ImGui::GetCursorScreenPos();
-			ImGui::Image(reinterpret_cast<ImTextureID>(viewportFinal_.colorTexture()), avail);
+			ImGui::Image(reinterpret_cast<ImTextureID>(pipeline_.finalRT().colorTexture()), avail);
 			if (ImGui::IsItemHovered())
 			{
 				const float wheel = ImGui::GetIO().MouseWheel;
@@ -780,6 +769,237 @@ void EditorApp::drawInspectorPanel()
 						session_.setComponent(sel, "Light2D", nlohmann::json{
 						                                          { "radius", radius }
                         });
+					if (ImGui::SmallButton("Remove Light2D"))
+						session_.removeComponent(sel, "Light2D");
+				}
+			}
+			if (auto *txt = reg.tryGet<Text2DComponent>(sel))
+			{
+				if (ImGui::CollapsingHeader("Text2D"))
+				{
+					char textBuf[256] = {};
+					std::snprintf(textBuf, sizeof(textBuf), "%s", txt->text.c_str());
+					if (ImGui::InputText("Text", textBuf, sizeof(textBuf), ImGuiInputTextFlags_EnterReturnsTrue))
+						session_.setComponent(sel, "Text2D", nlohmann::json{
+						                                         { "text", textBuf }
+                        });
+					float fontSize = txt->fontSize;
+					if (ImGui::DragFloat("Font Size", &fontSize, 0.5f, 6.0f, 256.0f))
+						session_.setComponent(sel, "Text2D", nlohmann::json{
+						                                         { "fontSize", fontSize }
+                        });
+					Color col = txt->color;
+					if (ImGui::ColorEdit4("Text Color", &col.r))
+						session_.setComponent(sel, "Text2D", nlohmann::json{
+						                                         { "color", { col.r, col.g, col.b, col.a } }
+                        });
+					float outW = txt->outlineWidth;
+					if (ImGui::DragFloat("Outline Width", &outW, 0.25f, 0.0f, 16.0f))
+						session_.setComponent(sel, "Text2D", nlohmann::json{
+						                                         { "outlineWidth", outW }
+                        });
+					bool vis = txt->visible;
+					if (ImGui::Checkbox("Text Visible", &vis))
+						session_.setComponent(sel, "Text2D", nlohmann::json{
+						                                         { "visible", vis }
+                        });
+					if (ImGui::SmallButton("Remove Text2D"))
+						session_.removeComponent(sel, "Text2D");
+				}
+			}
+			if (auto *anim = reg.tryGet<AnimatorComponent>(sel))
+			{
+				if (ImGui::CollapsingHeader("Animator"))
+				{
+					char clipBuf[128] = {};
+					std::snprintf(clipBuf, sizeof(clipBuf), "%s", anim->currentClip.c_str());
+					if (ImGui::InputText("Clip", clipBuf, sizeof(clipBuf), ImGuiInputTextFlags_EnterReturnsTrue))
+						session_.setComponent(sel, "Animator", nlohmann::json{
+						                                           { "currentClip", clipBuf }
+                        });
+					float spd = anim->speed;
+					if (ImGui::DragFloat("Speed", &spd, 0.05f, 0.0f, 10.0f))
+						session_.setComponent(sel, "Animator", nlohmann::json{
+						                                           { "speed", spd }
+                        });
+					bool play = anim->playing;
+					if (ImGui::Checkbox("Playing", &play))
+						session_.setComponent(sel, "Animator", nlohmann::json{
+						                                           { "playing", play }
+                        });
+					bool lp = anim->loop;
+					if (ImGui::Checkbox("Loop", &lp))
+						session_.setComponent(sel, "Animator", nlohmann::json{
+						                                           { "loop", lp }
+                        });
+					if (ImGui::SmallButton("Remove Animator"))
+						session_.removeComponent(sel, "Animator");
+				}
+			}
+			if (auto *cam = reg.tryGet<Camera2DComponent>(sel))
+			{
+				if (ImGui::CollapsingHeader("Camera2D"))
+				{
+					float zoom = cam->zoom;
+					if (ImGui::DragFloat("Zoom", &zoom, 0.05f, 0.05f, 20.0f))
+						session_.setComponent(sel, "Camera2D", nlohmann::json{
+						                                           { "zoom", zoom }
+                        });
+					bool pri = cam->primary;
+					if (ImGui::Checkbox("Primary Camera", &pri))
+						session_.setComponent(sel, "Camera2D", nlohmann::json{
+						                                           { "primary", pri }
+                        });
+					bool pp = cam->pixelPerfect;
+					if (ImGui::Checkbox("Pixel Perfect", &pp))
+						session_.setComponent(sel, "Camera2D", nlohmann::json{
+						                                           { "pixelPerfect", pp }
+                        });
+					if (ImGui::SmallButton("Remove Camera2D"))
+						session_.removeComponent(sel, "Camera2D");
+				}
+			}
+			if (auto *rb = reg.tryGet<RigidBody2DComponent>(sel))
+			{
+				if (ImGui::CollapsingHeader("RigidBody2D"))
+				{
+					const char *bodyTypes[] = { "Static", "Kinematic", "Dynamic" };
+					int bt = static_cast<int>(rb->bodyType);
+					if (ImGui::Combo("Body Type", &bt, bodyTypes, 3))
+						session_.setComponent(sel, "RigidBody2D", nlohmann::json{
+						                                              { "bodyType", bt }
+                        });
+					bool fr = rb->fixedRotation;
+					if (ImGui::Checkbox("Fixed Rotation", &fr))
+						session_.setComponent(sel, "RigidBody2D", nlohmann::json{
+						                                              { "fixedRotation", fr }
+                        });
+					float damp = rb->linearDamping;
+					if (ImGui::DragFloat("Linear Damping", &damp, 0.1f, 0.0f, 50.0f))
+						session_.setComponent(sel, "RigidBody2D", nlohmann::json{
+						                                              { "linearDamping", damp }
+                        });
+					if (ImGui::SmallButton("Remove RigidBody2D"))
+						session_.removeComponent(sel, "RigidBody2D");
+				}
+			}
+			if (auto *col = reg.tryGet<Collider2DComponent>(sel))
+			{
+				if (ImGui::CollapsingHeader("Collider2D"))
+				{
+					const char *shapes[] = { "Box", "Circle", "Polygon" };
+					int sh = static_cast<int>(col->shape);
+					if (ImGui::Combo("Shape", &sh, shapes, 3))
+						session_.setComponent(sel, "Collider2D", nlohmann::json{
+						                                             { "shape", sh }
+                        });
+					Vec2 he = col->halfExtents;
+					if (ImGui::DragFloat2("Half Extents", &he.x, 1.0f, 1.0f, 2000.0f))
+						session_.setComponent(sel, "Collider2D", nlohmann::json{
+						                                             { "halfExtents", { he.x, he.y } }
+                        });
+					float rad = col->radius;
+					if (ImGui::DragFloat("Radius##Col", &rad, 1.0f, 1.0f, 2000.0f))
+						session_.setComponent(sel, "Collider2D", nlohmann::json{
+						                                             { "radius", rad }
+                        });
+					bool sens = col->isSensor;
+					if (ImGui::Checkbox("Is Sensor", &sens))
+						session_.setComponent(sel, "Collider2D", nlohmann::json{
+						                                             { "isSensor", sens }
+                        });
+					if (ImGui::SmallButton("Remove Collider2D"))
+						session_.removeComponent(sel, "Collider2D");
+				}
+			}
+			if (auto *em = reg.tryGet<ParticleEmitterComponent>(sel))
+			{
+				if (ImGui::CollapsingHeader("ParticleEmitter"))
+				{
+					float rate = em->rate;
+					if (ImGui::DragFloat("Emission Rate", &rate, 1.0f, 0.0f, 500.0f))
+						session_.setComponent(sel, "ParticleEmitter", nlohmann::json{
+						                                                  { "rate", rate }
+                        });
+					bool play = em->playing;
+					if (ImGui::Checkbox("Emitter Playing", &play))
+						session_.setComponent(sel, "ParticleEmitter", nlohmann::json{
+						                                                  { "playing", play }
+                        });
+					if (ImGui::SmallButton("Remove ParticleEmitter"))
+						session_.removeComponent(sel, "ParticleEmitter");
+				}
+			}
+			if (auto *aud = reg.tryGet<AudioSource2DComponent>(sel))
+			{
+				if (ImGui::CollapsingHeader("AudioSource2D"))
+				{
+					char pathBuf[256] = {};
+					std::snprintf(pathBuf, sizeof(pathBuf), "%s", aud->audio.pathHint.c_str());
+					if (ImGui::InputText("Audio Path", pathBuf, sizeof(pathBuf), ImGuiInputTextFlags_EnterReturnsTrue))
+						session_.setComponent(sel, "AudioSource2D", nlohmann::json{
+						                                                { "audio", { { "pathHint", pathBuf } } }
+                        });
+					float vol = aud->volume;
+					if (ImGui::DragFloat("Volume", &vol, 0.02f, 0.0f, 2.0f))
+						session_.setComponent(sel, "AudioSource2D", nlohmann::json{
+						                                                { "volume", vol }
+                        });
+					bool pos = aud->playOnStart;
+					if (ImGui::Checkbox("Play On Start", &pos))
+						session_.setComponent(sel, "AudioSource2D", nlohmann::json{
+						                                                { "playOnStart", pos }
+                        });
+					bool sp = aud->spatial2D;
+					if (ImGui::Checkbox("Spatial 2D", &sp))
+						session_.setComponent(sel, "AudioSource2D", nlohmann::json{
+						                                                { "spatial2D", sp }
+                        });
+					if (ImGui::SmallButton("Remove AudioSource2D"))
+						session_.removeComponent(sel, "AudioSource2D");
+				}
+			}
+			if (auto *sc = reg.tryGet<ScriptComponent>(sel))
+			{
+				if (ImGui::CollapsingHeader("Script"))
+				{
+					char pathBuf[256] = {};
+					std::snprintf(pathBuf, sizeof(pathBuf), "%s", sc->script.pathHint.c_str());
+					if (ImGui::InputText("Script Path", pathBuf, sizeof(pathBuf), ImGuiInputTextFlags_EnterReturnsTrue))
+						session_.setComponent(sel, "Script", nlohmann::json{
+						                                         { "script", { { "pathHint", pathBuf } } }
+                        });
+					bool en = sc->enabled;
+					if (ImGui::Checkbox("Script Enabled", &en))
+						session_.setComponent(sel, "Script", nlohmann::json{
+						                                         { "enabled", en }
+                        });
+					if (ImGui::SmallButton("Remove Script"))
+						session_.removeComponent(sel, "Script");
+				}
+			}
+			if (auto *uie = reg.tryGet<UIElementComponent>(sel))
+			{
+				if (ImGui::CollapsingHeader("UIElement"))
+				{
+					char textBuf[256] = {};
+					std::snprintf(textBuf, sizeof(textBuf), "%s", uie->text.c_str());
+					if (ImGui::InputText("UI Text", textBuf, sizeof(textBuf), ImGuiInputTextFlags_EnterReturnsTrue))
+						session_.setComponent(sel, "UIElement", nlohmann::json{
+						                                            { "text", textBuf }
+                        });
+					float prog = uie->progress;
+					if (ImGui::SliderFloat("Progress", &prog, 0.0f, 1.0f))
+						session_.setComponent(sel, "UIElement", nlohmann::json{
+						                                            { "progress", prog }
+                        });
+					bool vis = uie->visible;
+					if (ImGui::Checkbox("UI Visible", &vis))
+						session_.setComponent(sel, "UIElement", nlohmann::json{
+						                                            { "visible", vis }
+                        });
+					if (ImGui::SmallButton("Remove UIElement"))
+						session_.removeComponent(sel, "UIElement");
 				}
 			}
 
@@ -788,22 +1008,17 @@ void EditorApp::drawInspectorPanel()
 				ImGui::OpenPopup("AddComponentPopup");
 			if (ImGui::BeginPopup("AddComponentPopup"))
 			{
-				if (ImGui::MenuItem("Sprite"))
-					session_.setComponent(sel, "Sprite", nlohmann::json::object());
-				if (ImGui::MenuItem("PseudoHeight"))
-					session_.setComponent(sel, "PseudoHeight", nlohmann::json::object());
-				if (ImGui::MenuItem("Light2D"))
-					session_.setComponent(sel, "Light2D", nlohmann::json::object());
-				if (ImGui::MenuItem("ShadowCaster2D"))
-					session_.setComponent(sel, "ShadowCaster2D", nlohmann::json::object());
-				if (ImGui::MenuItem("Camera2D"))
-					session_.setComponent(sel, "Camera2D", nlohmann::json::object());
-				if (ImGui::MenuItem("RigidBody2D"))
-					session_.setComponent(sel, "RigidBody2D", nlohmann::json::object());
-				if (ImGui::MenuItem("Collider2D"))
-					session_.setComponent(sel, "Collider2D", nlohmann::json::object());
-				if (ImGui::MenuItem("ParticleEmitter"))
-					session_.setComponent(sel, "ParticleEmitter", nlohmann::json::object());
+				const char *compTypes[] = {
+					"Sprite", "Animator", "Text2D", "PseudoHeight", "Light2D",
+					"ShadowCaster2D", "ShadowOccluder2D", "Camera2D", "Tilemap",
+					"Parallax", "ParticleEmitter", "RigidBody2D", "Collider2D",
+					"Script", "AudioSource2D", "AudioListener2D", "UICanvas", "UIElement"
+				};
+				for (const char *ctype : compTypes)
+				{
+					if (ImGui::MenuItem(ctype))
+						session_.setComponent(sel, ctype, nlohmann::json::object());
+				}
 				ImGui::EndPopup();
 			}
 		}
@@ -898,7 +1113,7 @@ void EditorApp::drawProfilerPanel()
 		ImGui::TextDisabled("GPU: %s", rhi_.gpuName().c_str());
 		ImGui::Separator();
 
-		const auto &st = renderer_.lastStats();
+		const auto &st = pipeline_.renderer().lastStats();
 		ImGui::Text("Submitted Sprites : %u", st.submittedSprites);
 		ImGui::Text("Frustum Culled    : %u", st.culledSprites);
 		ImGui::Text("Emitted Quads     : %u", st.emittedQuads);

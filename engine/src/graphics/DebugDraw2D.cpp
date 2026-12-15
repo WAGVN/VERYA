@@ -66,11 +66,19 @@ void DebugDraw2D::submitSceneDebug(const Scene &scene, const Camera2D &camera, c
 {
 	const Registry &reg = scene.registry();
 
+	auto resolvePos = [&](Entity e) -> Vec2 {
+		if (const auto *wt = reg.tryGet<WorldTransform2DComponent>(e))
+			return wt->position;
+		if (reg.has<HierarchyComponent>(e))
+			return scene.computeWorldTransform(e).position;
+		const auto *tr = reg.tryGet<Transform2DComponent>(e);
+		return tr ? tr->position : Vec2(0.0f);
+	};
+
 	if (flags.colliders)
 	{
 		reg.each<Collider2DComponent>([&](Entity entity, const Collider2DComponent &col) {
-			const auto *tr = reg.tryGet<Transform2DComponent>(entity);
-			const Vec2 pos = (tr ? tr->position : Vec2(0.0f)) + col.offset;
+			const Vec2 pos = resolvePos(entity) + col.offset;
 			const Color c = col.isSensor ? Color(0.2f, 0.9f, 1.0f, 0.85f) : Color(0.2f, 1.0f, 0.35f, 0.85f);
 			if (col.shape == ColliderShape2D::CIRCLE)
 			{
@@ -96,9 +104,7 @@ void DebugDraw2D::submitSceneDebug(const Scene &scene, const Camera2D &camera, c
 		reg.each<Light2DComponent>([&](Entity entity, const Light2DComponent &l) {
 			if (!l.enabled || l.type == Light2DType::DIRECTIONAL)
 				return;
-			const auto *tr = reg.tryGet<Transform2DComponent>(entity);
-			const Vec2 pos = tr ? tr->position : Vec2(0.0f);
-			drawCircle(renderer, pos, l.radius, Color(1.0f, 0.85f, 0.25f, 0.7f), 28, 1.5f);
+			drawCircle(renderer, resolvePos(entity), l.radius, Color(1.0f, 0.85f, 0.25f, 0.7f), 28, 1.5f);
 		});
 	}
 
@@ -107,8 +113,7 @@ void DebugDraw2D::submitSceneDebug(const Scene &scene, const Camera2D &camera, c
 		reg.each<ShadowOccluder2DComponent>([&](Entity entity, const ShadowOccluder2DComponent &occ) {
 			if (!occ.enabled || occ.vertices.size() < 2)
 				return;
-			const auto *tr = reg.tryGet<Transform2DComponent>(entity);
-			const Vec2 offset = tr ? tr->position : Vec2(0.0f);
+			const Vec2 offset = resolvePos(entity);
 			std::vector<Vec2> worldPts;
 			worldPts.reserve(occ.vertices.size());
 			for (const Vec2 &v : occ.vertices)

@@ -24,6 +24,7 @@ class Lighting2DPass
 	Lighting2DPass &operator=(const Lighting2DPass &) = delete;
 
 	bool initialize(nvrhi::IDevice *device, nvrhi::ICommandList *cmdList, const std::string &shaderDir = "");
+	void invalidateTargets();
 	void shutdown();
 
 	/// Evaluates 2D per-pixel lighting from Albedo + Normal MRT and ShadowMask onto targetLitRT (zero depth buffer)

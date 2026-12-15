@@ -94,6 +94,49 @@ int tracebackErrorHandler(lua_State *L)
 	return 1;
 }
 
+int l_vfsSearcher(lua_State *L)
+{
+	const char *modName = luaL_checkstring(L, 1);
+	LuaContextBridge *b = getBridge(L);
+	if (!b || !b->vfs)
+	{
+		lua_pushstring(L, "\n\t[Verya VFS] no VFS bound");
+		return 1;
+	}
+
+	std::string rel = modName ? modName : "";
+	std::replace(rel.begin(), rel.end(), '.', '/');
+
+	const std::string candidates[4] = {
+		VFS::normalizePath(rel + ".lua"),
+		VFS::normalizePath("scripts/" + rel + ".lua"),
+		VFS::normalizePath(rel + "/init.lua"),
+		VFS::normalizePath("scripts/" + rel + "/init.lua")
+	};
+
+	for (const std::string &cand : candidates)
+	{
+		if (cand.empty())
+			continue;
+		std::string source;
+		if (!b->vfs->readString(cand, source))
+			continue;
+
+		const std::string chunkName = "@" + cand;
+		if (luaL_loadbuffer(L, source.c_str(), source.size(), chunkName.c_str()) != LUA_OK)
+		{
+			const char *err = lua_tostring(L, -1);
+			luaL_error(L, "error loading module '%s' from VFS '%s':\n\t%s", modName, cand.c_str(), err ? err : "unknown syntax error");
+			return 1;
+		}
+		lua_pushstring(L, cand.c_str());
+		return 2;
+	}
+
+	lua_pushfstring(L, "\n\t[Verya VFS] no file '%s' or 'scripts/%s'", (rel + ".lua").c_str(), (rel + ".lua").c_str());
+	return 1;
+}
+
 // ---- verya.log ----
 int l_logInfo(lua_State *L)
 {
@@ -273,6 +316,25 @@ int l_trSetScale(lua_State *L)
 			tr->scale = Vec2(static_cast<float>(luaL_checknumber(L, 2)), static_cast<float>(luaL_checknumber(L, 3)));
 	}
 	return 0;
+}
+int l_trGetWorldPos(lua_State *L)
+{
+	auto *b = getBridge(L);
+	if (!b || !b->scene)
+		return 0;
+	const WorldTransform2DComponent wt = b->scene->computeWorldTransform(entityFromArg(L, 1));
+	lua_pushnumber(L, wt.position.x);
+	lua_pushnumber(L, wt.position.y);
+	return 2;
+}
+int l_trGetWorldRot(lua_State *L)
+{
+	auto *b = getBridge(L);
+	if (!b || !b->scene)
+		return 0;
+	const WorldTransform2DComponent wt = b->scene->computeWorldTransform(entityFromArg(L, 1));
+	lua_pushnumber(L, wt.rotationDeg);
+	return 1;
 }
 
 // ---- verya.pseudoHeight ----
@@ -733,6 +795,8 @@ struct LuaEngine::Impl
 	lua_State *L = nullptr;
 	LuaContextBridge bridge;
 	std::unordered_map<uint64, ScriptInstance> instances;
+	std::vector<Entity> aliveScratch;
+	std::vector<Entity> uiAliveScratch;
 
 	void recordError(Entity entity, const std::string &scriptPath, const std::string &rawErr, std::vector<LuaErrorRecord> &errors)
 	{
@@ -819,6 +883,22 @@ bool LuaEngine::initialize()
 	lua_pushlightuserdata(impl_->L, &impl_->bridge);
 	lua_setfield(impl_->L, LUA_REGISTRYINDEX, "__verya_bridge");
 
+	// Register VFS module searcher at package.searchers[2] (right after package.preload)
+	lua_getglobal(impl_->L, "package");
+	lua_getfield(impl_->L, -1, "searchers");
+	if (lua_istable(impl_->L, -1))
+	{
+		const lua_Integer n = static_cast<lua_Integer>(luaL_len(impl_->L, -1));
+		for (lua_Integer i = n; i >= 2; --i)
+		{
+			lua_geti(impl_->L, -1, i);
+			lua_seti(impl_->L, -2, i + 1);
+		}
+		lua_pushcfunction(impl_->L, l_vfsSearcher);
+		lua_seti(impl_->L, -2, 2);
+	}
+	lua_pop(impl_->L, 2);
+
 	lua_newtable(impl_->L);
 
 	static const luaL_Reg logFuncs[] = {
@@ -850,11 +930,13 @@ bool LuaEngine::initialize()
 		{ nullptr,             nullptr                   }
 	};
 	static const luaL_Reg trFuncs[] = {
-		{ "getPosition", l_trGetPos   },
-		{ "setPosition", l_trSetPos   },
-		{ "setRotation", l_trSetRot   },
-		{ "setScale",    l_trSetScale },
-		{ nullptr,       nullptr      }
+		{ "getPosition",      l_trGetPos      },
+		{ "setPosition",      l_trSetPos      },
+		{ "setRotation",      l_trSetRot      },
+		{ "setScale",         l_trSetScale    },
+		{ "getWorldPosition", l_trGetWorldPos },
+		{ "getWorldRotation", l_trGetWorldRot },
+		{ nullptr,            nullptr         }
 	};
 	static const luaL_Reg phFuncs[] = {
 		{ "get",   l_phGet },
@@ -963,6 +1045,11 @@ void LuaEngine::shutdown()
 	{
 		for (auto &kv : impl_->instances)
 		{
+			if (kv.second.initialized && !kv.second.errored && kv.second.envRef != LUA_NOREF)
+			{
+				const Entity e(static_cast<uint32>(kv.first & 0xFFFFFFFFU), static_cast<uint32>(kv.first >> 32));
+				impl_->callInstanceHook(e, kv.second, "onDestroy", 0, errors_);
+			}
 			if (kv.second.envRef != LUA_NOREF)
 				luaL_unref(impl_->L, LUA_REGISTRYINDEX, kv.second.envRef);
 		}
@@ -1115,9 +1202,12 @@ void LuaEngine::update(float dt)
 	{
 		const uint64 raw = it->first;
 		const Entity e(static_cast<uint32>(raw & 0xFFFFFFFFU), static_cast<uint32>(raw >> 32));
-		if (!impl_->bridge.scene->registry().isAlive(e))
+		if (!impl_->bridge.scene->registry().isAlive(e) || !impl_->bridge.scene->registry().has<ScriptComponent>(e))
 		{
-			luaL_unref(impl_->L, LUA_REGISTRYINDEX, it->second.envRef);
+			if (it->second.initialized && !it->second.errored)
+				impl_->callInstanceHook(e, it->second, "onDestroy", 0, errors_);
+			if (it->second.envRef != LUA_NOREF)
+				luaL_unref(impl_->L, LUA_REGISTRYINDEX, it->second.envRef);
 			it = impl_->instances.erase(it);
 		}
 		else
@@ -1126,13 +1216,13 @@ void LuaEngine::update(float dt)
 		}
 	}
 
-	std::vector<Entity> alive;
+	impl_->aliveScratch.clear();
 	impl_->bridge.scene->registry().each<ScriptComponent>([&](Entity e, const ScriptComponent &sc) {
 		if (sc.enabled)
-			alive.push_back(e);
+			impl_->aliveScratch.push_back(e);
 	});
 
-	for (Entity e : alive)
+	for (Entity e : impl_->aliveScratch)
 	{
 		if (!impl_->bridge.scene->registry().isAlive(e))
 			continue;
@@ -1150,13 +1240,13 @@ void LuaEngine::fixedUpdate(float fixedDt)
 	if (!impl_->L || !impl_->bridge.scene)
 		return;
 
-	std::vector<Entity> alive;
+	impl_->aliveScratch.clear();
 	impl_->bridge.scene->registry().each<ScriptComponent>([&](Entity e, const ScriptComponent &sc) {
 		if (sc.enabled)
-			alive.push_back(e);
+			impl_->aliveScratch.push_back(e);
 	});
 
-	for (Entity e : alive)
+	for (Entity e : impl_->aliveScratch)
 	{
 		if (!impl_->bridge.scene->registry().isAlive(e))
 			continue;
@@ -1205,13 +1295,13 @@ void LuaEngine::dispatchUIEvent(const UIEvent &ev)
 	if (!impl_->L || !impl_->bridge.scene)
 		return;
 
-	std::vector<Entity> alive;
+	impl_->uiAliveScratch.clear();
 	impl_->bridge.scene->registry().each<ScriptComponent>([&](Entity e, const ScriptComponent &sc) {
 		if (sc.enabled)
-			alive.push_back(e);
+			impl_->uiAliveScratch.push_back(e);
 	});
 
-	for (Entity e : alive)
+	for (Entity e : impl_->uiAliveScratch)
 	{
 		auto it = impl_->instances.find(e.raw());
 		if (it == impl_->instances.end() || !it->second.initialized || it->second.errored)

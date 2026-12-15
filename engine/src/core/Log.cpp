@@ -142,9 +142,17 @@ void Log::write(LogLevel level, const std::string &module, const std::string &me
 		entry.line = line;
 		entry.timestampMs = Time::nowMs();
 
-		if (recent_.size() >= maxRecentEntries_)
-			recent_.erase(recent_.begin());
-		recent_.push_back(entry);
+		if (maxRecentEntries_ > 0)
+		{
+			if (recent_.size() < maxRecentEntries_)
+				recent_.resize(maxRecentEntries_);
+			const size_t writeIdx = (recentHead_ + recentCount_) % maxRecentEntries_;
+			recent_[writeIdx] = entry;
+			if (recentCount_ < maxRecentEntries_)
+				++recentCount_;
+			else
+				recentHead_ = (recentHead_ + 1) % maxRecentEntries_;
+		}
 
 		if (consoleEnabled_)
 		{
@@ -175,7 +183,14 @@ void Log::write(LogLevel level, const std::string &module, const std::string &me
 std::vector<LogEntry> Log::recentEntries() const
 {
 	std::lock_guard<std::mutex> lock(mutex_);
-	return recent_;
+	std::vector<LogEntry> out;
+	out.reserve(recentCount_);
+	if (!recent_.empty() && maxRecentEntries_ > 0)
+	{
+		for (size_t i = 0; i < recentCount_; ++i)
+			out.push_back(recent_[(recentHead_ + i) % recent_.size()]);
+	}
+	return out;
 }
 
 void Log::reset()
@@ -184,6 +199,8 @@ void Log::reset()
 	globalLevel_ = LogLevel::INFO;
 	moduleLevels_.clear();
 	recent_.clear();
+	recentHead_ = 0;
+	recentCount_ = 0;
 }
 
 const char *Log::levelToString(LogLevel level)

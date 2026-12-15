@@ -1060,6 +1060,8 @@ bool SceneSerializer::deserializeFromString(Scene &scene, const std::string &jso
 				deserializeEntity(scene.registry(), ej, false);
 		}
 
+		scene.rebuildUuidIndex();
+
 		// Re-link HierarchyComponent parent pointers from parentUuid
 		std::vector<std::pair<Entity, UUID>> pendingLinks;
 		scene.registry().each<HierarchyComponent>([&](Entity child, HierarchyComponent &h) {

@@ -67,3 +67,12 @@ Status Legend: `[x]` Verified & Tested | `[ ]` Pending
 - [x] A4/A6: Explicit Runtime initialization/config failure handling (non-zero exit codes), VFS font lookup before system fallback, bounded `FixedStepRunner`, and automatic `VulkanContext` swapchain `OUT_OF_DATE`/`SUBOPTIMAL` recovery
 - [x] A5: Hardened `GameExporter` with blacklist/whitelist filtering, deterministic archive sorting, `.vscene`/`.vprefab` missing asset validation, and atomic staging swap
 - [x] A7: Honest `VERYA_REQUIRE_GPU` test skip/enforce gating, Debug/Release/Runtime-only CI matrix, and full M7 portability test suite (`40/40` green)
+
+## Milestone 8 (M8.0) — Unified RenderPipeline2D, World Transforms, Subsystems & Security Baseline
+- [x] `B1/B4a/D4`: Unified `RenderPipeline2D` shared by Runtime & Editor (`R8_UNORM` shadow mask, swapchain/viewport resize target invalidation across all 5 passes, world-space `Text2DComponent` with i18n & outline)
+- [x] `B2/B3`: `WorldTransform2DComponent` hierarchical composition & `activeInHierarchy` propagation, cycle-rejecting `Scene::setParent`, O(1) `Scene::findByUUID` index, and dual-component `Registry::each<A, B>` views
+- [x] `B4b/c/e`: `AnimationLibrary::loadFromVFS`, `Localization::loadFromVFS`, and `AudioSource2DComponent` auto-play/spatial tracking/destruction cleanup
+- [x] `B5/B8`: Lua VFS `require` searcher, `onDestroy` lifecycle hooks, scratch vector reuse; `PhysicsWorld2D` Static/Kinematic vs Dynamic transform sync, runtime collider mutation rebuild, O(1) `overlapAABB`
+- [x] `B7/C6/E3`: Undoable `SetParentCmd` and `InstantiatePrefabCmd` in `EditorSession`, `AnimationSystem` in PIE `stepSimulation`, expanded `EditorApp` Inspector & live hot-reload polling
+- [x] `C3/C4/D7/D1`: VFS `..`/drive traversal rejection, `PakArchive::open` bounds/size validation, `Texture2D` `R8_UNORM` in-place `SDFFont` GPU atlas upload, O(1) `Log` ring buffer, and standalone `verya_bench` CLI
+- [x] Verification (`VERYA_REQUIRE_GPU=1`, local NVIDIA GeForce RTX 4060): Debug `ctest` 100% green, Release `verya_tests.exe` `47/47` test cases (`1324/1324` assertions, `0` skipped), `verya_bench` baseline recorded in `docs/PERF_BASELINE.md`

@@ -10,6 +10,7 @@
 #include <cstring>
 #include <filesystem>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace verya {
@@ -27,6 +28,7 @@ struct SfxVoice
 	Vec2 worldPos{ 0.0f, 0.0f };
 	float minDist = 80.0f;
 	float maxDist = 800.0f;
+	bool loop = false;
 	ma_sound sound{};
 	ma_decoder decoder{};
 	std::vector<uint8> backingBytes;
@@ -64,8 +66,21 @@ struct AudioEngine::Impl
 	float stereoHalfWidth = 640.0f;
 
 	std::vector<std::unique_ptr<SfxVoice>> voices;
+	std::unordered_map<uint64, uint64> entityVoices;
+	std::unordered_set<uint64> startedEntities;
 	MusicState music;
 	std::unordered_map<std::string, std::vector<uint8>> cachedAudioBytes;
+
+	uint64 startSfxInternal(
+	    const std::string &virtualPath,
+	    AudioBus bus,
+	    float volume,
+	    float pitch,
+	    bool loop,
+	    bool spatial,
+	    const Vec2 &worldPos,
+	    float minDist,
+	    float maxDist);
 
 	bool loadAudioBytes(const std::string &path, std::vector<uint8> &outBytes)
 	{
@@ -167,6 +182,8 @@ void AudioEngine::shutdown()
 		}
 	}
 	impl_->voices.clear();
+	impl_->entityVoices.clear();
+	impl_->startedEntities.clear();
 
 	if (impl_->music.hasNativeSound && impl_->engineReady)
 	{
@@ -230,56 +247,94 @@ Vec2 AudioEngine::listenerPosition() const
 	return impl_->listenerPos;
 }
 
-uint64 AudioEngine::playSfx(const std::string &virtualPath, AudioBus bus, float volume, float pitch)
+uint64 AudioEngine::Impl::startSfxInternal(
+    const std::string &virtualPath,
+    AudioBus bus,
+    float volume,
+    float pitch,
+    bool loop,
+    bool spatial,
+    const Vec2 &worldPos,
+    float minDist,
+    float maxDist)
 {
-	if (!impl_->initialized)
+	if (!initialized)
 		return 0;
 
 	std::vector<uint8> bytes;
-	if (!impl_->loadAudioBytes(virtualPath, bytes))
+	if (!loadAudioBytes(virtualPath, bytes))
 	{
 		VERYA_LOG_WARN("Audio", "Missing or unreadable SFX asset (degrading to silence): ", virtualPath);
 		return 0;
 	}
 
-	if (impl_->voices.size() >= impl_->maxSfx)
+	if (voices.size() >= maxSfx)
 	{
-		if (impl_->engineReady && impl_->voices.front()->active)
+		const uint64 evictedId = voices.front()->id;
+		if (engineReady && voices.front()->active)
 		{
-			ma_sound_uninit(&impl_->voices.front()->sound);
-			ma_decoder_uninit(&impl_->voices.front()->decoder);
+			ma_sound_uninit(&voices.front()->sound);
+			ma_decoder_uninit(&voices.front()->decoder);
 		}
-		impl_->voices.erase(impl_->voices.begin());
+		voices.erase(voices.begin());
+		for (auto evIt = entityVoices.begin(); evIt != entityVoices.end();)
+		{
+			if (evIt->second == evictedId)
+				evIt = entityVoices.erase(evIt);
+			else
+				++evIt;
+		}
 	}
 
 	auto voice = std::make_unique<SfxVoice>();
-	voice->id = impl_->nextVoiceId++;
+	voice->id = nextVoiceId++;
 	voice->bus = bus;
 	voice->baseVolume = volume;
+	voice->loop = loop;
+	voice->spatial = spatial;
+	voice->worldPos = worldPos;
+	voice->minDist = minDist;
+	voice->maxDist = maxDist;
 	voice->backingBytes = std::move(bytes);
 
-	if (impl_->engineReady)
+	AudioSpatialParams sp;
+	if (spatial)
+	{
+		sp = AudioEngine::compute2DSpatial(listenerPos, worldPos, minDist, maxDist, stereoHalfWidth);
+		voice->pan = sp.pan;
+		voice->attenuation = sp.attenuation;
+	}
+
+	if (engineReady)
 	{
 		if (ma_decoder_init_memory(voice->backingBytes.data(), voice->backingBytes.size(), nullptr, &voice->decoder) != MA_SUCCESS)
 		{
 			VERYA_LOG_WARN("Audio", "Failed to decode SFX audio (degrading to silence): ", virtualPath);
 			return 0;
 		}
-		if (ma_sound_init_from_data_source(&impl_->engine, &voice->decoder, 0, nullptr, &voice->sound) != MA_SUCCESS)
+		if (ma_sound_init_from_data_source(&engine, &voice->decoder, 0, nullptr, &voice->sound) != MA_SUCCESS)
 		{
 			ma_decoder_uninit(&voice->decoder);
 			VERYA_LOG_WARN("Audio", "Failed to init SFX sound (degrading to silence): ", virtualPath);
 			return 0;
 		}
-		ma_sound_set_volume(&voice->sound, impl_->effectiveGain(bus, volume, 1.0f));
+		ma_sound_set_looping(&voice->sound, loop ? MA_TRUE : MA_FALSE);
+		if (spatial)
+			ma_sound_set_pan(&voice->sound, sp.pan);
+		ma_sound_set_volume(&voice->sound, effectiveGain(bus, volume, sp.attenuation));
 		ma_sound_set_pitch(&voice->sound, std::max(0.1f, pitch));
 		ma_sound_start(&voice->sound);
 	}
 
 	voice->active = true;
 	const uint64 assignedId = voice->id;
-	impl_->voices.push_back(std::move(voice));
+	voices.push_back(std::move(voice));
 	return assignedId;
+}
+
+uint64 AudioEngine::playSfx(const std::string &virtualPath, AudioBus bus, float volume, float pitch)
+{
+	return impl_->startSfxInternal(virtualPath, bus, volume, pitch, false, false, Vec2(0.0f), 80.0f, 800.0f);
 }
 
 uint64 AudioEngine::playSfx2D(
@@ -291,30 +346,51 @@ uint64 AudioEngine::playSfx2D(
     float volume,
     float pitch)
 {
-	const uint64 id = playSfx(virtualPath, bus, volume, pitch);
-	if (id == 0)
-		return 0;
+	return impl_->startSfxInternal(virtualPath, bus, volume, pitch, false, true, worldPos, minDist, maxDist);
+}
 
-	const AudioSpatialParams sp = compute2DSpatial(impl_->listenerPos, worldPos, minDist, maxDist, impl_->stereoHalfWidth);
-	for (auto &v : impl_->voices)
+void AudioEngine::stopVoice(uint64 voiceId)
+{
+	if (!impl_ || voiceId == 0)
+		return;
+	for (auto it = impl_->voices.begin(); it != impl_->voices.end(); ++it)
 	{
-		if (v && v->id == id)
+		if ((*it) && (*it)->id == voiceId)
 		{
-			v->spatial = true;
-			v->worldPos = worldPos;
-			v->minDist = minDist;
-			v->maxDist = maxDist;
-			v->pan = sp.pan;
-			v->attenuation = sp.attenuation;
-			if (impl_->engineReady)
+			if (impl_->engineReady && (*it)->active)
 			{
-				ma_sound_set_pan(&v->sound, sp.pan);
-				ma_sound_set_volume(&v->sound, impl_->effectiveGain(bus, volume, sp.attenuation));
+				ma_sound_stop(&(*it)->sound);
+				ma_sound_uninit(&(*it)->sound);
+				ma_decoder_uninit(&(*it)->decoder);
 			}
+			impl_->voices.erase(it);
 			break;
 		}
 	}
-	return id;
+	for (auto evIt = impl_->entityVoices.begin(); evIt != impl_->entityVoices.end();)
+	{
+		if (evIt->second == voiceId)
+			evIt = impl_->entityVoices.erase(evIt);
+		else
+			++evIt;
+	}
+}
+
+void AudioEngine::stopAllSfx()
+{
+	if (!impl_)
+		return;
+	for (auto &v : impl_->voices)
+	{
+		if (v && v->active && impl_->engineReady)
+		{
+			ma_sound_stop(&v->sound);
+			ma_sound_uninit(&v->sound);
+			ma_decoder_uninit(&v->decoder);
+		}
+	}
+	impl_->voices.clear();
+	impl_->entityVoices.clear();
 }
 
 bool AudioEngine::playMusic(const std::string &virtualPath, bool loop, float targetVolume, float fadeInSec)
@@ -389,7 +465,7 @@ void AudioEngine::update(Scene *scene, float dt)
 	if (!impl_->initialized)
 		return;
 
-	// Sync active AudioListener2D from scene if present
+	// Sync active AudioListener2D and AudioSource2D entities from scene if present
 	if (scene)
 	{
 		const Registry &reg = scene->registry();
@@ -397,8 +473,99 @@ void AudioEngine::update(Scene *scene, float dt)
 			if (!listener.active)
 				return;
 			setBusVolume(AudioBus::MASTER, listener.masterVolume);
-			if (const auto *tr = reg.tryGet<Transform2DComponent>(entity))
+			if (const auto *wt = reg.tryGet<WorldTransform2DComponent>(entity))
+				setListenerPosition(wt->position, impl_->stereoHalfWidth);
+			else if (const auto *tr = reg.tryGet<Transform2DComponent>(entity))
 				setListenerPosition(tr->position, impl_->stereoHalfWidth);
+		});
+
+		// Stop voices belonging to destroyed or component-stripped entities
+		for (auto evIt = impl_->entityVoices.begin(); evIt != impl_->entityVoices.end();)
+		{
+			const uint64 raw = evIt->first;
+			const Entity e(static_cast<uint32>(raw & 0xFFFFFFFFU), static_cast<uint32>(raw >> 32));
+			if (!reg.isAlive(e) || !reg.has<AudioSource2DComponent>(e))
+			{
+				const uint64 vid = evIt->second;
+				evIt = impl_->entityVoices.erase(evIt);
+				impl_->startedEntities.erase(raw);
+				for (auto vit = impl_->voices.begin(); vit != impl_->voices.end(); ++vit)
+				{
+					if ((*vit) && (*vit)->id == vid)
+					{
+						if (impl_->engineReady && (*vit)->active)
+						{
+							ma_sound_stop(&(*vit)->sound);
+							ma_sound_uninit(&(*vit)->sound);
+							ma_decoder_uninit(&(*vit)->decoder);
+						}
+						impl_->voices.erase(vit);
+						break;
+					}
+				}
+			}
+			else
+			{
+				++evIt;
+			}
+		}
+
+		for (auto stIt = impl_->startedEntities.begin(); stIt != impl_->startedEntities.end();)
+		{
+			const uint64 raw = *stIt;
+			const Entity e(static_cast<uint32>(raw & 0xFFFFFFFFU), static_cast<uint32>(raw >> 32));
+			if (!reg.isAlive(e) || !reg.has<AudioSource2DComponent>(e))
+				stIt = impl_->startedEntities.erase(stIt);
+			else
+				++stIt;
+		}
+
+		// Auto-play and track moving AudioSource2DComponent entities
+		reg.each<AudioSource2DComponent>([&](Entity entity, const AudioSource2DComponent &src) {
+			Vec2 worldPos(0.0f);
+			if (const auto *wt = reg.tryGet<WorldTransform2DComponent>(entity))
+				worldPos = wt->position;
+			else if (const auto *tr = reg.tryGet<Transform2DComponent>(entity))
+				worldPos = tr->position;
+
+			const uint64 raw = entity.raw();
+			auto evIt = impl_->entityVoices.find(raw);
+			if (evIt == impl_->entityVoices.end())
+			{
+				if (src.playOnStart && !src.audio.pathHint.empty() && (src.loop || impl_->startedEntities.find(raw) == impl_->startedEntities.end()))
+				{
+					const uint64 vid = impl_->startSfxInternal(
+					    src.audio.pathHint,
+					    busFromName(src.bus),
+					    src.volume,
+					    src.pitch,
+					    src.loop,
+					    src.spatial2D,
+					    worldPos,
+					    src.minDistance,
+					    src.maxDistance);
+					impl_->startedEntities.insert(raw);
+					if (vid != 0)
+						impl_->entityVoices[raw] = vid;
+				}
+			}
+			else
+			{
+				const uint64 vid = evIt->second;
+				for (auto &v : impl_->voices)
+				{
+					if (v && v->id == vid)
+					{
+						v->bus = busFromName(src.bus);
+						v->baseVolume = src.volume;
+						v->spatial = src.spatial2D;
+						v->worldPos = worldPos;
+						v->minDist = src.minDistance;
+						v->maxDist = src.maxDistance;
+						break;
+					}
+				}
+			}
 		});
 	}
 
@@ -428,9 +595,17 @@ void AudioEngine::update(Scene *scene, float dt)
 		SfxVoice *v = it->get();
 		if (impl_->engineReady && v->active && !ma_sound_is_playing(&v->sound))
 		{
+			const uint64 deadId = v->id;
 			ma_sound_uninit(&v->sound);
 			ma_decoder_uninit(&v->decoder);
 			it = impl_->voices.erase(it);
+			for (auto evIt = impl_->entityVoices.begin(); evIt != impl_->entityVoices.end();)
+			{
+				if (evIt->second == deadId)
+					evIt = impl_->entityVoices.erase(evIt);
+				else
+					++evIt;
+			}
 			continue;
 		}
 		if (v->spatial)
@@ -443,6 +618,11 @@ void AudioEngine::update(Scene *scene, float dt)
 				ma_sound_set_pan(&v->sound, sp.pan);
 				ma_sound_set_volume(&v->sound, impl_->effectiveGain(v->bus, v->baseVolume, sp.attenuation));
 			}
+		}
+		else if (impl_->engineReady)
+		{
+			ma_sound_set_pan(&v->sound, 0.0f);
+			ma_sound_set_volume(&v->sound, impl_->effectiveGain(v->bus, v->baseVolume, 1.0f));
 		}
 		++it;
 	}

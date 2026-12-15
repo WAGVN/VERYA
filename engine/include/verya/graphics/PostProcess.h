@@ -20,6 +20,7 @@ class PostProcessPass
 	PostProcessPass &operator=(const PostProcessPass &) = delete;
 
 	bool initialize(nvrhi::IDevice *device, nvrhi::ICommandList *cmdList, const std::string &shaderDir = "");
+	void invalidateTargets();
 	void shutdown();
 
 	/// Advances trauma decay & updates current shake offset/angle

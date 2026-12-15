@@ -132,7 +132,6 @@ struct SDFFont::Impl
 	uint32 rowHeight = 0;
 	std::unordered_map<uint32, GlyphMetrics> glyphs;
 	nvrhi::CommandListHandle uploadCmd;
-	std::vector<uint8> rgbaScratch;
 };
 
 SDFFont::SDFFont()
@@ -293,23 +292,21 @@ bool SDFFont::syncGpuTexture(nvrhi::IDevice *device, nvrhi::ICommandList * /*cmd
 	if (!dirty_ && gpuTexture_.isValid())
 		return true;
 
-	impl_->rgbaScratch.resize(atlasPixels_.size() * 4);
-	for (size_t i = 0; i < atlasPixels_.size(); ++i)
-	{
-		const uint8 v = atlasPixels_[i];
-		impl_->rgbaScratch[i * 4 + 0] = v;
-		impl_->rgbaScratch[i * 4 + 1] = v;
-		impl_->rgbaScratch[i * 4 + 2] = v;
-		impl_->rgbaScratch[i * 4 + 3] = v;
-	}
-
 	if (!impl_->uploadCmd)
 		impl_->uploadCmd = device->createCommandList();
 	if (!impl_->uploadCmd)
 		return false;
 
-	if (!gpuTexture_.createFromRGBA8(device, impl_->uploadCmd, atlasSize_, atlasSize_, impl_->rgbaScratch.data(), TextureFilter::LINEAR, "SDFFontAtlas"))
-		return false;
+	if (!gpuTexture_.isValid() || gpuTexture_.width() != atlasSize_ || gpuTexture_.height() != atlasSize_)
+	{
+		if (!gpuTexture_.createFromR8(device, impl_->uploadCmd, atlasSize_, atlasSize_, atlasPixels_.data(), TextureFilter::LINEAR, "SDFFontAtlas"))
+			return false;
+	}
+	else
+	{
+		if (!gpuTexture_.updateR8(device, impl_->uploadCmd, atlasPixels_.data()))
+			return false;
+	}
 
 	dirty_ = false;
 	return true;

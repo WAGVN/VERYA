@@ -118,13 +118,21 @@ bool PakArchive::writeArchive(const std::string &pakPath, const std::vector<PakB
 bool PakArchive::open(const std::string &pakPath)
 {
 	close();
-	std::ifstream in(Paths::fromUtf8(pakPath), std::ios::in | std::ios::binary);
+	std::ifstream in(Paths::fromUtf8(pakPath), std::ios::in | std::ios::binary | std::ios::ate);
 	if (!in.is_open())
 		return false;
 
+	const std::streamoff endOff = in.tellg();
+	if (endOff < 24)
+	{
+		VERYA_LOG_ERROR("PakArchive", "Corrupt or truncated VPAK header: ", pakPath);
+		return false;
+	}
+	const uint64 fileSize = static_cast<uint64>(endOff);
+	in.seekg(0, std::ios::beg);
+
 	char magic[4] = {};
-	in.read(magic, 4);
-	if (std::memcmp(magic, MAGIC, 4) != 0)
+	if (!in.read(magic, 4) || std::memcmp(magic, MAGIC, 4) != 0)
 	{
 		VERYA_LOG_ERROR("PakArchive", "Invalid VPAK magic header: ", pakPath);
 		return false;
@@ -138,7 +146,25 @@ bool PakArchive::open(const std::string &pakPath)
 	if (version == 0 || version > PAK_FORMAT_VERSION)
 		return false;
 
-	in.seekg(static_cast<std::streamoff>(tocOffset));
+	constexpr uint32 MAX_ARCHIVE_ENTRIES = 1000000U;
+	constexpr uint32 MAX_PATH_BYTES = 4096U;
+	constexpr uint64 MAX_ENTRY_RAW_BYTES = 512ULL * 1024ULL * 1024ULL;
+	if (count > MAX_ARCHIVE_ENTRIES || tocOffset < 24 || tocOffset > fileSize)
+	{
+		VERYA_LOG_ERROR("PakArchive", "Corrupt VPAK TOC header bounds: ", pakPath);
+		return false;
+	}
+	// Minimum serialized TOC entry size is 16 (UUID) + 4 (pathLen) + 29 (offsets/crc/flag) = 49 bytes
+	if (static_cast<uint64>(count) * 49ULL > (fileSize - tocOffset))
+	{
+		VERYA_LOG_ERROR("PakArchive", "Truncated VPAK TOC table: ", pakPath);
+		return false;
+	}
+
+	in.seekg(static_cast<std::streamoff>(tocOffset), std::ios::beg);
+	if (!in.good())
+		return false;
+
 	for (uint32 i = 0; i < count; ++i)
 	{
 		std::array<uint8, 16> uuidBytes{};
@@ -146,20 +172,43 @@ bool PakArchive::open(const std::string &pakPath)
 			return false;
 
 		uint32 pathLen = 0;
-		if (!readPod(in, pathLen))
+		if (!readPod(in, pathLen) || pathLen == 0 || pathLen > MAX_PATH_BYTES)
+		{
+			close();
 			return false;
+		}
 
 		std::string vpath(pathLen, '\0');
-		if (pathLen > 0 && !in.read(vpath.data(), pathLen))
+		if (!in.read(vpath.data(), pathLen))
+		{
+			close();
 			return false;
+		}
+		if (vpath.find('\0') != std::string::npos || vpath.find(':') != std::string::npos)
+		{
+			close();
+			return false;
+		}
 
 		PakEntryInfo info;
 		info.uuid = UUID(uuidBytes);
 		info.virtualPath = VFS::normalizePath(vpath);
+		if (info.virtualPath.empty() || info.virtualPath == ".." || info.virtualPath.rfind("../", 0) == 0 || info.virtualPath.find("/../") != std::string::npos || info.virtualPath.ends_with("/.."))
+		{
+			close();
+			return false;
+		}
 		uint8 compFlag = 0;
 		if (!readPod(in, info.dataOffset) || !readPod(in, info.rawSize) || !readPod(in, info.compressedSize) ||
 		    !readPod(in, info.crc32) || !readPod(in, compFlag))
 		{
+			close();
+			return false;
+		}
+		if (info.dataOffset > fileSize || info.compressedSize > fileSize - info.dataOffset || info.rawSize > MAX_ENTRY_RAW_BYTES)
+		{
+			VERYA_LOG_ERROR("PakArchive", "Corrupt VPAK entry bounds for: ", info.virtualPath);
+			close();
 			return false;
 		}
 		info.compressed = (compFlag != 0);

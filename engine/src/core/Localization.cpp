@@ -1,5 +1,10 @@
 #include <verya/core/Localization.h>
+#include <verya/assets/VFS.h>
+#include <verya/core/Log.h>
 #include <nlohmann/json.hpp>
+#include <algorithm>
+#include <cctype>
+#include <unordered_set>
 
 namespace verya {
 
@@ -98,6 +103,88 @@ bool Localization::loadFromJsonString(const std::string &jsonText)
 	{
 		return false;
 	}
+}
+
+bool Localization::loadFromVFS(const VFS &vfs, const std::string &baseDir)
+{
+	std::vector<std::string> candidates;
+	std::unordered_set<std::string> seen;
+	auto addCandidate = [&](const std::string &path) {
+		const std::string norm = VFS::normalizePath(path);
+		if (norm.empty() || !seen.insert(norm).second)
+			return;
+		candidates.push_back(norm);
+	};
+
+	const std::string normBase = VFS::normalizePath(baseDir);
+	if (!normBase.empty())
+	{
+		for (const std::string &f : vfs.listFiles(normBase))
+			addCandidate(f);
+		addCandidate(normBase + "/strings.json");
+		addCandidate(normBase + "/localization.json");
+		addCandidate(normBase + "/en.json");
+		addCandidate(normBase + "/zh-CN.json");
+		addCandidate(normBase + "/zh.json");
+	}
+	for (const std::string &f : vfs.listFiles("localization"))
+		addCandidate(f);
+	addCandidate("localization/strings.json");
+	addCandidate("localization/localization.json");
+
+	bool anyLoaded = false;
+	for (const std::string &path : candidates)
+	{
+		if (path.size() < 5 || path.compare(path.size() - 5, 5, ".json") != 0)
+			continue;
+		std::string jsonText;
+		if (!vfs.readString(path, jsonText))
+			continue;
+
+		try
+		{
+			const nlohmann::json doc = nlohmann::json::parse(jsonText);
+			if (!doc.is_object())
+				continue;
+
+			const bool hasBilingualRoots = (doc.contains("en") && doc["en"].is_object()) || (doc.contains("zh-CN") && doc["zh-CN"].is_object());
+			if (hasBilingualRoots)
+			{
+				if (loadFromJsonString(jsonText))
+					anyLoaded = true;
+			}
+			else
+			{
+				std::string lowerPath = path;
+				std::transform(lowerPath.begin(), lowerPath.end(), lowerPath.begin(), [](unsigned char c) {
+					return static_cast<char>(std::tolower(c));
+				});
+				Language targetLang = Language::EN;
+				if (lowerPath.find("zh-cn") != std::string::npos || lowerPath.find("zh_cn") != std::string::npos || lowerPath.ends_with("/zh.json") || lowerPath == "zh.json")
+					targetLang = Language::ZH_CN;
+
+				bool inserted = false;
+				for (auto it = doc.begin(); it != doc.end(); ++it)
+				{
+					if (it.value().is_string())
+					{
+						setEntry(targetLang, it.key(), it.value().get<std::string>());
+						inserted = true;
+					}
+				}
+				if (inserted)
+					anyLoaded = true;
+			}
+		}
+		catch (const std::exception &e)
+		{
+			VERYA_LOG_WARN("Localization", "Failed to parse ", path, ": ", e.what());
+		}
+	}
+
+	if (anyLoaded)
+		VERYA_LOG_INFO("Localization", "Loaded project localization strings from VFS");
+	return anyLoaded;
 }
 
 std::string Localization::get(const std::string &key) const

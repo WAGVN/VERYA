@@ -37,6 +37,8 @@ class Renderer2D
 
 	/// Initializes pipelines, dynamic buffers, and fallback textures
 	bool initialize(nvrhi::IDevice *device, nvrhi::ICommandList *cmdList, const std::string &shaderDir = "");
+	/// Clears cached pipelines and binding sets when render targets resize/recreate
+	void invalidateTargets();
 	/// Releases all NVRHI resources
 	void shutdown();
 

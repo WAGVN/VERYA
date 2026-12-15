@@ -80,6 +80,10 @@ class AudioEngine
 	    float maxDist,
 	    float stereoHalfWidth = 640.0f);
 
+	/// Stops a playing SFX voice by ID, or stops all active SFX voices
+	void stopVoice(uint64 voiceId);
+	void stopAllSfx();
+
 	size_t activeSfxCount() const;
 	bool isMusicPlaying() const;
 

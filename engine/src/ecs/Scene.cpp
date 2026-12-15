@@ -1,7 +1,30 @@
 #include <verya/ecs/Scene.h>
+#include <verya/core/Log.h>
 #include <algorithm>
+#include <cmath>
+#include <unordered_set>
 
 namespace verya {
+
+namespace {
+
+WorldTransform2DComponent combineWorld(const WorldTransform2DComponent &parent, const Transform2DComponent &local, bool localActive)
+{
+	const float rad = parent.rotationDeg * DEG_TO_RAD;
+	const float c = std::cos(rad);
+	const float s = std::sin(rad);
+	const Vec2 scaled(local.position.x * parent.scale.x, local.position.y * parent.scale.y);
+
+	WorldTransform2DComponent out;
+	out.position.x = parent.position.x + (scaled.x * c - scaled.y * s);
+	out.position.y = parent.position.y + (scaled.x * s + scaled.y * c);
+	out.rotationDeg = parent.rotationDeg + local.rotationDeg;
+	out.scale = parent.scale * local.scale;
+	out.activeInHierarchy = parent.activeInHierarchy && localActive;
+	return out;
+}
+
+} // namespace
 
 ///////////////////////////////////////////////////////////
 // CONSTRUCTORS and DESTRUCTOR
@@ -23,6 +46,7 @@ Entity Scene::createEntity(const std::string &name, Entity parent)
 	tag.name = name;
 	tag.uuid = UUID::generate();
 	registry_.emplace<Transform2DComponent>(e);
+	uuidIndex_[tag.uuid] = e;
 
 	if (parent.isValid() && registry_.isAlive(parent))
 		setParent(e, parent);
@@ -51,6 +75,12 @@ void Scene::destroyEntity(Entity entity)
 		}
 	}
 
+	if (const auto *tag = registry_.tryGet<TagComponent>(entity))
+	{
+		if (tag->uuid.isValid())
+			uuidIndex_.erase(tag->uuid);
+	}
+
 	registry_.destroy(entity);
 }
 
@@ -71,6 +101,14 @@ Entity Scene::findByUUID(const UUID &uuid) const
 {
 	if (!uuid.isValid())
 		return INVALID_ENTITY;
+
+	auto it = uuidIndex_.find(uuid);
+	if (it != uuidIndex_.end() && registry_.isAlive(it->second))
+	{
+		const auto *tag = registry_.tryGet<TagComponent>(it->second);
+		if (tag && tag->uuid == uuid)
+			return it->second;
+	}
 
 	for (Entity e : registry_.aliveEntities())
 	{
@@ -113,10 +151,27 @@ Entity Scene::findPrimaryCamera() const
 	return fallback;
 }
 
-void Scene::setParent(Entity child, Entity newParent)
+bool Scene::setParent(Entity child, Entity newParent)
 {
 	if (!registry_.isAlive(child) || child == newParent)
-		return;
+		return false;
+
+	// Prevent cyclic parent-child hierarchy
+	if (newParent.isValid() && registry_.isAlive(newParent))
+	{
+		Entity cursor = newParent;
+		int guard = 0;
+		while (cursor.isValid() && registry_.isAlive(cursor) && guard++ < 512)
+		{
+			if (cursor == child)
+			{
+				VERYA_LOG_WARN("Scene", "Rejected cyclic setParent assignment");
+				return false;
+			}
+			const auto *ch = registry_.tryGet<HierarchyComponent>(cursor);
+			cursor = ch ? ch->parent : INVALID_ENTITY;
+		}
+	}
 
 	if (!registry_.has<HierarchyComponent>(child))
 		registry_.emplace<HierarchyComponent>(child);
@@ -144,11 +199,107 @@ void Scene::setParent(Entity child, Entity newParent)
 	auto &childHier = registry_.get<HierarchyComponent>(child);
 	childHier.parent = (newParent.isValid() && registry_.isAlive(newParent)) ? newParent : INVALID_ENTITY;
 	childHier.parentUuid = newParentUuid;
+	return true;
+}
+
+void Scene::rebuildUuidIndex()
+{
+	uuidIndex_.clear();
+	registry_.each<TagComponent>([&](Entity e, const TagComponent &tag) {
+		if (tag.uuid.isValid())
+			uuidIndex_[tag.uuid] = e;
+	});
+}
+
+void Scene::indexEntityUuid(Entity entity, const UUID &uuid)
+{
+	if (registry_.isAlive(entity) && uuid.isValid())
+		uuidIndex_[uuid] = entity;
+}
+
+WorldTransform2DComponent Scene::computeWorldTransform(Entity entity) const
+{
+	WorldTransform2DComponent identity;
+	if (!registry_.isAlive(entity))
+		return identity;
+
+	Entity chain[128];
+	int depth = 0;
+	Entity cur = entity;
+	while (cur.isValid() && registry_.isAlive(cur) && depth < 128)
+	{
+		chain[depth++] = cur;
+		const auto *hier = registry_.tryGet<HierarchyComponent>(cur);
+		cur = (hier && hier->parent.isValid() && hier->parent != cur) ? hier->parent : INVALID_ENTITY;
+	}
+
+	WorldTransform2DComponent accum;
+	for (int i = depth - 1; i >= 0; --i)
+	{
+		const Entity node = chain[i];
+		const auto *tr = registry_.tryGet<Transform2DComponent>(node);
+		const auto *tag = registry_.tryGet<TagComponent>(node);
+		const bool active = tag ? tag->active : true;
+		if (tr)
+			accum = combineWorld(accum, *tr, active);
+		else
+			accum.activeInHierarchy = accum.activeInHierarchy && active;
+	}
+	return accum;
+}
+
+void Scene::updateWorldTransforms()
+{
+	// Ensure every entity with Transform2DComponent has a WorldTransform2DComponent updated top-down
+	std::unordered_map<uint64, uint8> state; // 1 = visiting, 2 = done
+	auto resolve = [&](auto &self, Entity e) -> WorldTransform2DComponent {
+		if (!registry_.isAlive(e))
+			return WorldTransform2DComponent{};
+
+		auto &st = state[e.raw()];
+		if (st == 2)
+		{
+			if (const auto *wt = registry_.tryGet<WorldTransform2DComponent>(e))
+				return *wt;
+		}
+		if (st == 1)
+			return WorldTransform2DComponent{};
+
+		st = 1;
+		WorldTransform2DComponent parentWorld;
+		if (const auto *hier = registry_.tryGet<HierarchyComponent>(e))
+		{
+			if (hier->parent.isValid() && hier->parent != e && registry_.isAlive(hier->parent))
+				parentWorld = self(self, hier->parent);
+		}
+
+		const auto *tr = registry_.tryGet<Transform2DComponent>(e);
+		const auto *tag = registry_.tryGet<TagComponent>(e);
+		const bool active = tag ? tag->active : true;
+
+		WorldTransform2DComponent computed = tr ? combineWorld(parentWorld, *tr, active) : WorldTransform2DComponent{};
+		if (!tr)
+			computed.activeInHierarchy = parentWorld.activeInHierarchy && active;
+
+		if (auto *existing = registry_.tryGet<WorldTransform2DComponent>(e))
+			*existing = computed;
+		else
+			registry_.emplace<WorldTransform2DComponent>(e, computed);
+
+		st = 2;
+		return computed;
+	};
+
+	// Collect entities first since emplace<WorldTransform2DComponent> is a separate pool (safe, non-invalidating)
+	registry_.each<Transform2DComponent>([&](Entity e, const Transform2DComponent &) {
+		resolve(resolve, e);
+	});
 }
 
 void Scene::clear()
 {
 	registry_.clear();
+	uuidIndex_.clear();
 	lighting_ = LightingEnvironment{};
 	postProcess_ = PostProcessSettings{};
 }

@@ -1,5 +1,6 @@
 #include <verya/editor/EditorSession.h>
 #include <verya/core/ActionHistory.h>
+#include <verya/core/Localization.h>
 #include <verya/core/Log.h>
 #include <verya/ecs/Prefab.h>
 #include <verya/ecs/SceneSerializer.h>
@@ -32,6 +33,7 @@ class CreateEntityCmd final : public IEditorCommand
 		else
 		{
 			created_ = SceneSerializer::deserializeEntity(scene_.registry(), snapshot_, false);
+			scene_.indexEntityUuid(created_, uuid_);
 			if (parent_.isValid() && scene_.registry().isAlive(parent_))
 				scene_.setParent(created_, parent_);
 		}
@@ -84,6 +86,7 @@ class DeleteEntityCmd final : public IEditorCommand
 		const Entity restored = SceneSerializer::deserializeEntity(scene_.registry(), snapshot_, false);
 		if (!restored.isValid())
 			return false;
+		scene_.indexEntityUuid(restored, uuid_);
 		if (parentUuid_.isValid())
 		{
 			const Entity p = scene_.findByUUID(parentUuid_);
@@ -267,6 +270,136 @@ class SetPostProcessCmd final : public IEditorCommand
 	PostProcessSettings next_;
 };
 
+class SetParentCmd final : public IEditorCommand
+{
+  public:
+	SetParentCmd(Scene &scene, Entity child, Entity newParent)
+	    : scene_(scene), childUuid_(scene.registry().get<TagComponent>(child).uuid)
+	{
+		if (const auto *h = scene_.registry().tryGet<HierarchyComponent>(child))
+			oldParentUuid_ = h->parentUuid;
+		if (newParent.isValid() && scene_.registry().isAlive(newParent))
+			newParentUuid_ = scene_.registry().get<TagComponent>(newParent).uuid;
+	}
+
+	bool execute() override
+	{
+		const Entity child = scene_.findByUUID(childUuid_);
+		if (!child.isValid())
+			return false;
+		const Entity nextParent = newParentUuid_.isValid() ? scene_.findByUUID(newParentUuid_) : INVALID_ENTITY;
+		if (newParentUuid_.isValid() && !nextParent.isValid())
+			return false;
+		return scene_.setParent(child, nextParent);
+	}
+
+	bool undo() override
+	{
+		const Entity child = scene_.findByUUID(childUuid_);
+		if (!child.isValid())
+			return false;
+		const Entity prevParent = oldParentUuid_.isValid() ? scene_.findByUUID(oldParentUuid_) : INVALID_ENTITY;
+		return scene_.setParent(child, prevParent);
+	}
+
+	std::string description() const override { return "SetParent"; }
+
+  private:
+	Scene &scene_;
+	UUID childUuid_;
+	UUID oldParentUuid_;
+	UUID newParentUuid_;
+};
+
+class InstantiatePrefabCmd final : public IEditorCommand
+{
+  public:
+	InstantiatePrefabCmd(Scene &scene, const std::string &fullPath, Entity parent)
+	    : scene_(scene), fullPath_(fullPath)
+	{
+		if (parent.isValid() && scene_.registry().isAlive(parent))
+			parentUuid_ = scene_.registry().get<TagComponent>(parent).uuid;
+	}
+
+	bool execute() override
+	{
+		const Entity parent = parentUuid_.isValid() ? scene_.findByUUID(parentUuid_) : INVALID_ENTITY;
+		if (subtreeSnapshot_.empty())
+		{
+			created_ = Prefab::instantiateFromFile(scene_, fullPath_, parent);
+			if (!created_.isValid())
+				return false;
+			scene_.rebuildUuidIndex();
+			if (const auto *tag = scene_.registry().tryGet<TagComponent>(created_))
+				rootUuid_ = tag->uuid;
+			subtreeSnapshot_ = Prefab::serializeSubtreeToString(scene_, created_);
+			return true;
+		}
+
+		try
+		{
+			const nlohmann::json doc = nlohmann::json::parse(subtreeSnapshot_);
+			if (!doc.contains("entities") || !doc["entities"].is_array() || doc["entities"].empty())
+				return false;
+
+			std::vector<std::pair<Entity, UUID>> createdWithParent;
+			for (const auto &ej : doc["entities"])
+			{
+				const Entity e = SceneSerializer::deserializeEntity(scene_.registry(), ej, false);
+				if (!e.isValid())
+					continue;
+				UUID pUuid;
+				if (ej.contains("Hierarchy") && ej["Hierarchy"].is_object())
+				{
+					const std::string ps = ej["Hierarchy"].value("parentUuid", "");
+					if (!ps.empty())
+						pUuid = UUID::fromString(ps);
+				}
+				createdWithParent.emplace_back(e, pUuid);
+			}
+			scene_.rebuildUuidIndex();
+			for (const auto &item : createdWithParent)
+			{
+				if (item.second.isValid())
+				{
+					const Entity p = scene_.findByUUID(item.second);
+					if (p.isValid())
+						scene_.setParent(item.first, p);
+				}
+			}
+			created_ = scene_.findByUUID(rootUuid_);
+			if (created_.isValid() && parent.isValid())
+				scene_.setParent(created_, parent);
+			return created_.isValid();
+		}
+		catch (...)
+		{
+			return false;
+		}
+	}
+
+	bool undo() override
+	{
+		const Entity root = scene_.findByUUID(rootUuid_);
+		if (!root.isValid())
+			return false;
+		scene_.destroyEntity(root);
+		created_ = INVALID_ENTITY;
+		return true;
+	}
+
+	std::string description() const override { return "InstantiatePrefab(" + fullPath_ + ")"; }
+	Entity created() const { return created_; }
+
+  private:
+	Scene &scene_;
+	std::string fullPath_;
+	UUID parentUuid_;
+	UUID rootUuid_;
+	Entity created_ = INVALID_ENTITY;
+	std::string subtreeSnapshot_;
+};
+
 }
 
 ///////////////////////////////////////////////////////////
@@ -313,6 +446,7 @@ bool EditorSession::createProject(const std::string &projectDir, const std::stri
 
 	vfs_.clearMounts();
 	vfs_.mount(std::make_unique<DirectoryMount>(projectDir_));
+	Localization::instance().loadFromVFS(vfs_);
 	hotReload_.initialize(projectDir_);
 	newScene("MainScene");
 
@@ -354,6 +488,7 @@ bool EditorSession::openProject(const std::string &projectDir)
 
 	vfs_.clearMounts();
 	vfs_.mount(std::make_unique<DirectoryMount>(projectDir_));
+	Localization::instance().loadFromVFS(vfs_);
 	hotReload_.initialize(projectDir_);
 	scanAssets();
 	commandBus_.clear();
@@ -438,9 +573,7 @@ bool EditorSession::setEntityParent(Entity child, Entity newParent)
 {
 	if (!scene_.registry().isAlive(child))
 		return false;
-	scene_.setParent(child, newParent);
-	ActionHistory::instance().record("EditorCommand", "SetParent");
-	return true;
+	return commandBus_.execute(std::make_unique<SetParentCmd>(scene_, child, newParent));
 }
 
 bool EditorSession::setComponent(Entity entity, const std::string &typeName, const nlohmann::json &fields)
@@ -481,10 +614,11 @@ bool EditorSession::savePrefab(Entity rootEntity, const std::string &relativeOrF
 Entity EditorSession::instantiatePrefab(const std::string &relativeOrFullPath, Entity parent)
 {
 	const std::string fullPath = resolveProjectPath(relativeOrFullPath);
-	const Entity spawned = Prefab::instantiateFromFile(scene_, fullPath, parent);
-	if (spawned.isValid())
-		ActionHistory::instance().record("Prefab", "Instantiate " + relativeOrFullPath);
-	return spawned;
+	auto cmd = std::make_unique<InstantiatePrefabCmd>(scene_, fullPath, parent);
+	InstantiatePrefabCmd *raw = cmd.get();
+	if (!commandBus_.execute(std::move(cmd)))
+		return INVALID_ENTITY;
+	return raw->created();
 }
 
 bool EditorSession::undo()
@@ -504,6 +638,8 @@ void EditorSession::play()
 		prePlaySceneSnapshot_ = SceneSerializer::serializeToString(scene_);
 		physics_.clear();
 		particles_.clear();
+		animLib_.clear();
+		animLib_.loadFromVFS(vfs_, assetDb_, &scene_);
 		clock_ = Time();
 		lua_.shutdown();
 		lua_.initialize();
@@ -557,6 +693,9 @@ void EditorSession::stepSimulation(float dt)
 	lua_.fixedUpdate(dt);
 	PseudoHeightSystem::update(scene_, dt);
 	ParallaxSystem::update(scene_, dt);
+	AnimationSystem::update(scene_, animLib_, dt, [this](Entity ent, const AnimationEvent &ev) {
+		lua_.dispatchAnimationEvent(ent, ev.eventName, ev.payload);
+	});
 	particles_.update(scene_, dt);
 	lua_.update(dt);
 	audio_.update(&scene_, dt);

@@ -20,6 +20,7 @@ class TextRenderer
 	TextRenderer &operator=(const TextRenderer &) = delete;
 
 	bool initialize(nvrhi::IDevice *device, const std::string &shaderDir = "");
+	void invalidateTargets();
 	void shutdown();
 
 	/// Submits BitmapFont text quads directly into Renderer2D

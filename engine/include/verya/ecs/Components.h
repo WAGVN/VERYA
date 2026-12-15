@@ -30,12 +30,21 @@ struct TagComponent
 	bool active = true;
 };
 
-/// Pure 2D spatial transform in world/local XY plane
+/// Pure 2D spatial transform in local/world XY plane
 struct Transform2DComponent
 {
 	Vec2 position{ 0.0f, 0.0f };
 	float rotationDeg = 0.0f;
 	Vec2 scale{ 1.0f, 1.0f };
+};
+
+/// Runtime-derived world-space 2D transform propagated down HierarchyComponent (not serialized)
+struct WorldTransform2DComponent
+{
+	Vec2 position{ 0.0f, 0.0f };
+	float rotationDeg = 0.0f;
+	Vec2 scale{ 1.0f, 1.0f };
+	bool activeInHierarchy = true;
 };
 
 /// Pseudo-height (2.5D) visual elevation while keeping physics in XY plane
