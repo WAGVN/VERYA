@@ -55,7 +55,7 @@ Status Legend: `[x]` Verified & Tested | `[ ]` Pending
 - [x] M5 Tests & Editor smoke test green
 
 ## Milestone 6 — Don't Starve Survival Prototype
-- [ ] Built & exported purely via CLI/Lua automation from an empty project directory
-- [ ] Playable survival loop: movement, harvesting, animation events, pseudo-height drops, day/dusk/night 2D lighting, flickering campfire light + particles + spatial audio, hunger/sanity/health UI in ZH/EN
-- [ ] Exported standalone `DontStarveProto.exe` + `game.vpak` verified green
-- [ ] Final full test suite, `clang-format`, and code review complete
+- [x] Built & exported purely via CLI/Lua automation from an empty project directory
+- [x] Playable survival loop: movement, harvesting, animation events, pseudo-height drops, day/dusk/night 2D lighting, flickering campfire light + particles + spatial audio, hunger/sanity/health UI in ZH/EN
+- [x] Exported standalone `DontStarveProto.exe` + `game.vpak` verified green
+- [x] Final full test suite, `clang-format`, and code review complete

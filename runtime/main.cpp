@@ -144,6 +144,8 @@ int main(int argc, char **argv)
 		verya::SDFFont defaultFont;
 		defaultFont.loadFromFile("", 28.0f, 1024);
 
+		nvrhi::CommandListHandle uploadCmd = rhi.device()->createCommandList();
+
 		verya::Texture2D ellipseShadowTex;
 		{
 			const int S = 32;
@@ -159,7 +161,7 @@ int main(int argc, char **argv)
 					px[(y * S + x) * 4 + 3] = static_cast<verya::uint8>(a * 255.0f);
 				}
 			}
-			ellipseShadowTex.createFromRGBA8(rhi.device(), rhi.commandList(), S, S, px.data(), verya::TextureFilter::LINEAR, "EllipseShadow");
+			ellipseShadowTex.createFromRGBA8(rhi.device(), uploadCmd.Get(), S, S, px.data(), verya::TextureFilter::LINEAR, "EllipseShadow");
 		}
 
 		std::unordered_map<std::string, std::unique_ptr<verya::Texture2D>> textureCache;
@@ -176,7 +178,7 @@ int main(int argc, char **argv)
 				if (!vfs.readBytes(vpath, bytes))
 					return nullptr;
 				auto tex = std::make_unique<verya::Texture2D>();
-				if (!tex->loadFromMemory(rhi.device(), rhi.commandList(), bytes.data(), bytes.size(), verya::TextureFilter::NEAREST, vpath))
+				if (!tex->loadFromMemory(rhi.device(), uploadCmd.Get(), bytes.data(), bytes.size(), verya::TextureFilter::NEAREST, vpath))
 					return nullptr;
 				auto *raw = tex.get();
 				textureCache[vpath] = std::move(tex);
@@ -322,6 +324,7 @@ int main(int argc, char **argv)
 		audio.shutdown();
 		textureCache.clear();
 		ellipseShadowTex = verya::Texture2D();
+		uploadCmd = nullptr;
 		textRenderer.shutdown();
 		postProcessPass.shutdown();
 		lightingPass.shutdown();

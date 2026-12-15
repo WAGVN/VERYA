@@ -85,7 +85,7 @@ bool TextRenderer::initialize(nvrhi::IDevice *device, const std::string &shaderD
 	    .addItem(nvrhi::BindingLayoutItem::Sampler(3));
 	impl_->bindingLayout = device->createBindingLayout(layoutDesc);
 
-	impl_->cameraCB = device->createBuffer(nvrhi::utils::CreateVolatileConstantBufferDesc(sizeof(TextCameraUBO), "TextRenderer_CB", 16));
+	impl_->cameraCB = device->createBuffer(nvrhi::utils::CreateVolatileConstantBufferDesc(sizeof(TextCameraUBO), "TextRenderer_CB", 256));
 	return impl_->inputLayout != nullptr && impl_->bindingLayout != nullptr && impl_->cameraCB != nullptr;
 }
 

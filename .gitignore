@@ -29,5 +29,7 @@ Testing/
 *.suo
 .cache/
 compile_commands.json
+imgui.ini
+feature_showcase_project/
 .DS_Store
 Thumbs.db

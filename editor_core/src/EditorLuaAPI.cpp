@@ -46,6 +46,13 @@ int ed_projectOpen(lua_State *L)
 	return 1;
 }
 
+int ed_projectDir(lua_State *L)
+{
+	auto *s = getSession(L);
+	lua_pushstring(L, s ? s->projectDir().c_str() : "");
+	return 1;
+}
+
 int ed_assetScan(lua_State *L)
 {
 	auto *s = getSession(L);
@@ -454,6 +461,7 @@ bool EditorLuaRunner::executeString(EditorSession &session, const std::string &c
 	static const luaL_Reg editorFuncs[] = {
 		{ "projectNew",           ed_projectNew           },
 		{ "projectOpen",          ed_projectOpen          },
+		{ "projectDir",           ed_projectDir           },
 		{ "assetScan",            ed_assetScan            },
 		{ "assetUuid",            ed_assetUuid            },
 		{ "sceneNew",             ed_sceneNew             },

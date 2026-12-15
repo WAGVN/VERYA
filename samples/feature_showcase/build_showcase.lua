@@ -1,12 +1,11 @@
 -- Comprehensive Feature Showcase builder executed via editor_core / verya_cli
 -- Exercises every Verya component, 2.5D lighting/shadows, physics, audio, UI, and full Lua API
 
-local outProj = ...
+local outProj = editor.projectDir()
 if not outProj or outProj == "" then
 	outProj = "feature_showcase_project"
+	assert(editor.projectNew(outProj, "VeryaFeatureShowcase"))
 end
-
-assert(editor.projectNew(outProj, "VeryaFeatureShowcase"))
 
 -- 1. Generate textures, normal maps, and audio assets
 assert(editor.generatePng("assets/hero.png", 64, 64, 80, 180, 255, 255, "frame"))
