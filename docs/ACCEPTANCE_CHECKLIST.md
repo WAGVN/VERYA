@@ -27,15 +27,15 @@ Status Legend: `[x]` Verified & Tested | `[ ]` Pending
 - [x] M2 Unit & GPU Offscreen Tests green
 
 ## Milestone 3 — 2.5D Presentation
-- [ ] `ParallaxLayer` with independent X/Y scroll factors, repeat modes, infinite scrolling
-- [ ] Tiled TMX (XML/CSV/zlib) & JSON loader (Orthogonal, Isometric, Oblique; tile/collision/object layers)
-- [ ] Large-world `ChunkStreamer` (chunk load/unload around camera)
-- [ ] `PseudoHeight` (`zOffset`) affecting draw position, scale, shadow size while physics stays XY
-- [ ] 2D ground projection shadows + simple 2D occluder shadow casting
-- [ ] Per-pixel 2D lighting (normal maps + point/directional/spot + ambient + lightmap + cave/night)
-- [ ] Bitmap font + SDF font with CJK/Chinese support
-- [ ] Lightweight Post-Processing (tone mapping, color grading, vignette, screen shake, glitch/underwater filters)
-- [ ] M3 Unit & GPU Offscreen Tests green
+- [x] `ParallaxLayer` with independent X/Y scroll factors, repeat modes, infinite scrolling
+- [x] Tiled TMX (XML/CSV/zlib) & JSON loader (Orthogonal, Isometric, Oblique; tile/collision/object layers)
+- [x] Large-world `ChunkStreamer` (chunk load/unload around camera)
+- [x] `PseudoHeight` (`zOffset`) affecting draw position, scale, shadow size while physics stays XY
+- [x] 2D ground projection shadows + simple 2D occluder shadow casting
+- [x] Per-pixel 2D lighting (normal maps + point/directional/spot + ambient + lightmap + cave/night)
+- [x] Bitmap font + SDF font with CJK/Chinese support
+- [x] Lightweight Post-Processing (tone mapping, color grading, vignette, screen shake, glitch/underwater filters)
+- [x] M3 Unit & GPU Offscreen Tests green
 
 ## Milestone 4 — Full Gameplay Support
 - [ ] Box2D 2D physics wrapper (XY bodies, sensors, triggers, raycasts, tilemap colliders)
