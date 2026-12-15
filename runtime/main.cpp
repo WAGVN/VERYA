@@ -54,6 +54,8 @@ int main(int argc, char **argv)
 	int maxSmokeFrames = -1;
 	std::string screenshotPath;
 	std::string projectDirOverride;
+	bool noVsync = false;
+	bool forceValidation = false;
 
 	for (int i = 1; i < argc; ++i)
 	{
@@ -64,6 +66,10 @@ int main(int argc, char **argv)
 			screenshotPath = argv[++i];
 		else if (arg == "--project" && i + 1 < argc)
 			projectDirOverride = argv[++i];
+		else if (arg == "--no-vsync")
+			noVsync = true;
+		else if (arg == "--validation")
+			forceValidation = true;
 	}
 
 	const std::filesystem::path exeDir = findExecutableDir(argc > 0 ? argv[0] : "");
@@ -126,6 +132,9 @@ int main(int argc, char **argv)
 	verya::VulkanContextDesc rhiDesc;
 	rhiDesc.appName = gameTitle;
 	rhiDesc.window = &window;
+	rhiDesc.vsync = !noVsync;
+	if (forceValidation)
+		rhiDesc.enableValidation = true;
 	if (!rhi.initialize(rhiDesc))
 		return 1;
 
@@ -165,24 +174,56 @@ int main(int argc, char **argv)
 		}
 
 		std::unordered_map<std::string, std::unique_ptr<verya::Texture2D>> textureCache;
+		std::unordered_map<verya::UUID, verya::Texture2D *> uuidTexCache;
+		std::unordered_map<std::string, verya::Texture2D *> hintTexCache;
+
+		auto loadByVirtualPath = [&](const std::string &vpath) -> verya::Texture2D * {
+			if (vpath.empty())
+				return nullptr;
+			auto it = textureCache.find(vpath);
+			if (it != textureCache.end())
+				return it->second.get();
+			std::vector<verya::uint8> bytes;
+			if (!vfs.readBytes(vpath, bytes))
+			{
+				textureCache[vpath] = nullptr;
+				return nullptr;
+			}
+			auto tex = std::make_unique<verya::Texture2D>();
+			if (!tex->loadFromMemory(rhi.device(), uploadCmd.Get(), bytes.data(), bytes.size(), verya::TextureFilter::NEAREST, vpath))
+			{
+				textureCache[vpath] = nullptr;
+				return nullptr;
+			}
+			auto *raw = tex.get();
+			textureCache[vpath] = std::move(tex);
+			return raw;
+		};
+
 		auto resolveTex = [&](const verya::AssetRef &albedoRef, const verya::AssetRef &normalRef) -> verya::ResolvedSpriteTextures {
 			verya::ResolvedSpriteTextures out;
 			auto fetch = [&](const verya::AssetRef &ref) -> verya::Texture2D * {
-				const std::string vpath = assetDb.resolvePath(ref);
-				if (vpath.empty())
-					return nullptr;
-				auto it = textureCache.find(vpath);
-				if (it != textureCache.end())
-					return it->second.get();
-				std::vector<verya::uint8> bytes;
-				if (!vfs.readBytes(vpath, bytes))
-					return nullptr;
-				auto tex = std::make_unique<verya::Texture2D>();
-				if (!tex->loadFromMemory(rhi.device(), uploadCmd.Get(), bytes.data(), bytes.size(), verya::TextureFilter::NEAREST, vpath))
-					return nullptr;
-				auto *raw = tex.get();
-				textureCache[vpath] = std::move(tex);
-				return raw;
+				if (ref.uuid.isValid())
+				{
+					auto uit = uuidTexCache.find(ref.uuid);
+					if (uit != uuidTexCache.end())
+						return uit->second;
+					const std::string resolved = assetDb.resolvePath(ref);
+					verya::Texture2D *tex = loadByVirtualPath(resolved);
+					uuidTexCache[ref.uuid] = tex;
+					return tex;
+				}
+				if (!ref.pathHint.empty())
+				{
+					auto hit = hintTexCache.find(ref.pathHint);
+					if (hit != hintTexCache.end())
+						return hit->second;
+					const std::string resolved = assetDb.resolvePath(ref);
+					verya::Texture2D *tex = loadByVirtualPath(resolved);
+					hintTexCache[ref.pathHint] = tex;
+					return tex;
+				}
+				return nullptr;
 			};
 
 			if (auto *a = fetch(albedoRef))
@@ -194,6 +235,63 @@ int main(int argc, char **argv)
 			if (auto *n = fetch(normalRef))
 				out.normal = n->handle();
 			return out;
+		};
+
+		struct CachedTilemap
+		{
+			std::string resolvedPath;
+			verya::TilemapData data;
+			verya::ChunkStreamer streamer;
+		};
+		std::unordered_map<verya::uint64, CachedTilemap> tilemapCache;
+		auto submitTilemaps = [&](const verya::Scene &activeScene, const verya::Camera2D &cam) {
+			const auto &reg = activeScene.registry();
+			const verya::Rectf camBounds = cam.worldBounds();
+			reg.each<verya::TilemapComponent>([&](verya::Entity ent, const verya::TilemapComponent &tm) {
+				if (!tm.visible)
+					return;
+				const std::string vpath = assetDb.resolvePath(tm.tilemap);
+				if (vpath.empty())
+					return;
+
+				CachedTilemap &entry = tilemapCache[ent.raw()];
+				if (entry.resolvedPath != vpath)
+				{
+					entry.resolvedPath = vpath;
+					entry.data = verya::TilemapData{};
+					entry.streamer.clear();
+					entry.streamer.setChunkSize(tm.chunkSize);
+					std::string text;
+					if (vfs.readString(vpath, text))
+					{
+						const std::string baseDir = std::filesystem::path(vpath).parent_path().generic_string();
+						const bool isTmx = (vpath.size() >= 4 && vpath.compare(vpath.size() - 4, 4, ".tmx") == 0);
+						const bool loaded = isTmx
+						    ? verya::TilemapLoader::loadFromTmxString(text, entry.data, baseDir)
+						    : verya::TilemapLoader::loadFromJsonString(text, entry.data, baseDir);
+						if (loaded)
+							entry.streamer.setMap(&entry.data);
+					}
+				}
+
+				if (entry.data.width <= 0 || entry.data.height <= 0)
+					return;
+
+				const auto *tr = reg.tryGet<verya::Transform2DComponent>(ent);
+				const verya::Vec2 mapOffset = tr ? tr->position : verya::Vec2(0.0f);
+				const verya::Rectf localBounds(camBounds.x - mapOffset.x, camBounds.y - mapOffset.y, camBounds.w, camBounds.h);
+				entry.streamer.update(localBounds, tm.activeRadiusChunks, tm.sortLayer, [&](const verya::TilesetInfo &ts) -> verya::ResolvedSpriteTextures {
+					verya::ResolvedSpriteTextures res;
+					if (verya::Texture2D *t = loadByVirtualPath(verya::VFS::normalizePath(ts.imagePath)))
+					{
+						res.albedo = t->handle();
+						res.sampler = t->sampler();
+						res.pixelSize = verya::Vec2(static_cast<float>(t->width()), static_cast<float>(t->height()));
+					}
+					return res;
+				});
+				entry.streamer.submit(renderer, mapOffset);
+			});
 		};
 
 		verya::Scene scene("MainScene");
@@ -286,6 +384,7 @@ int main(int argc, char **argv)
 
 				renderer.beginScene(cam);
 				verya::ParallaxSystem::submit(scene, cam, renderer, resolveTex);
+				submitTilemaps(scene, cam);
 				verya::Shadow2DSystem::submitGroundShadows(scene, renderer, ellipseShadowTex, resolveTex);
 				renderer.submitScene(scene, resolveTex);
 				particles.submit(scene, renderer, resolveTex);
@@ -322,6 +421,9 @@ int main(int argc, char **argv)
 		rhi.waitIdle();
 		lua.shutdown();
 		audio.shutdown();
+		tilemapCache.clear();
+		uuidTexCache.clear();
+		hintTexCache.clear();
 		textureCache.clear();
 		ellipseShadowTex = verya::Texture2D();
 		uploadCmd = nullptr;

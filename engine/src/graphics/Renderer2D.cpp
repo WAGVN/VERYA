@@ -59,6 +59,7 @@ struct Renderer2D::Impl
 	nvrhi::BufferHandle indexBuffer;
 	uint32 vertexCapacity = 0;
 	uint32 indexCapacity = 0;
+	uint32 uploadedIndexCount = 0;
 
 	struct PipelineKey
 	{
@@ -107,6 +108,7 @@ struct Renderer2D::Impl
 			ibDesc.initialState = nvrhi::ResourceStates::IndexBuffer;
 			ibDesc.keepInitialState = true;
 			indexBuffer = device->createBuffer(ibDesc);
+			uploadedIndexCount = 0;
 		}
 		(void)cmd;
 		return vertexBuffer != nullptr && indexBuffer != nullptr;
@@ -247,7 +249,7 @@ bool Renderer2D::initialize(nvrhi::IDevice *device, nvrhi::ICommandList *cmdList
 	    .addItem(nvrhi::BindingLayoutItem::Sampler(3));
 	impl_->bindingLayout = device->createBindingLayout(layoutDesc);
 
-	nvrhi::BufferDesc cbDesc = nvrhi::utils::CreateVolatileConstantBufferDesc(sizeof(CameraUBO), "Renderer2D_CameraCB", 32);
+	nvrhi::BufferDesc cbDesc = nvrhi::utils::CreateVolatileConstantBufferDesc(sizeof(CameraUBO), "Renderer2D_CameraCB", 128);
 	impl_->cameraCB = device->createBuffer(cbDesc);
 
 	if (!whiteTex_.createSolidColor(device, cmdList, 255, 255, 255, 255, "DefaultWhite"))
@@ -269,6 +271,7 @@ void Renderer2D::shutdown()
 	impl_->indexBuffer = nullptr;
 	impl_->vertexCapacity = 0;
 	impl_->indexCapacity = 0;
+	impl_->uploadedIndexCount = 0;
 	impl_->bindingLayout = nullptr;
 	impl_->inputLayout = nullptr;
 	impl_->vertShader = nullptr;
@@ -305,6 +308,15 @@ void Renderer2D::submitSprite(const SpriteDrawItem &item)
 void Renderer2D::submitScene(const Scene &scene, const TextureResolverFn &resolver)
 {
 	const Registry &reg = scene.registry();
+	const Rectf bounds = activeCamera_.worldBounds();
+	// Pad bounds slightly to handle rotated camera/sprite envelopes safely
+	const float rotPad = (std::abs(activeCamera_.rotationDeg()) > 0.01f) ? (std::max(bounds.w, bounds.h) * 0.35f) : 0.0f;
+	const float minViewX = bounds.x - rotPad;
+	const float minViewY = bounds.y - rotPad;
+	const float maxViewX = bounds.x + bounds.w + rotPad;
+	const float maxViewY = bounds.y + bounds.h + rotPad;
+	uint32 culled = 0;
+
 	reg.each<SpriteComponent>([&](Entity entity, const SpriteComponent &spr) {
 		if (!spr.visible)
 			return;
@@ -316,6 +328,23 @@ void Renderer2D::submitScene(const Scene &scene, const TextureResolverFn &resolv
 		const auto *tr = reg.tryGet<Transform2DComponent>(entity);
 		if (!tr)
 			return;
+
+		const auto *ph = reg.tryGet<PseudoHeightComponent>(entity);
+		const float zOffset = ph ? ph->zOffset : 0.0f;
+
+		if (frustumCullEnabled_)
+		{
+			const float hScale = ph ? (1.0f + std::max(0.0f, zOffset) * ph->heightScaleFactor) : 1.0f;
+			const float maxExtent = 0.85f * std::max(std::abs(spr.size.x * tr->scale.x), std::abs(spr.size.y * tr->scale.y)) * hScale;
+			const float cx = tr->position.x;
+			const float cy = tr->position.y + zOffset;
+			if ((cx + maxExtent) < minViewX || (cx - maxExtent) > maxViewX ||
+			    (cy + maxExtent) < minViewY || (cy - maxExtent) > maxViewY)
+			{
+				++culled;
+				return;
+			}
+		}
 
 		SpriteDrawItem item;
 		item.position = tr->position;
@@ -331,7 +360,7 @@ void Renderer2D::submitScene(const Scene &scene, const TextureResolverFn &resolv
 		item.useNineSlice = spr.useNineSlice;
 		item.nineSlice = spr.nineSlice;
 
-		if (const auto *ph = reg.tryGet<PseudoHeightComponent>(entity))
+		if (ph)
 		{
 			item.zOffset = ph->zOffset;
 			item.heightScaleFactor = ph->heightScaleFactor;
@@ -349,6 +378,7 @@ void Renderer2D::submitScene(const Scene &scene, const TextureResolverFn &resolv
 		item.sortKey = SortKey::make(spr.layer, spr.depth, tr->position.y + spr.ySortOffset);
 		submitSprite(item);
 	});
+	batch_.setCulledCount(culled);
 }
 
 void Renderer2D::flush(
@@ -380,7 +410,12 @@ void Renderer2D::flush(
 		return;
 
 	cmdList->writeBuffer(impl_->vertexBuffer, verts.data(), verts.size() * sizeof(SpriteVertex));
-	cmdList->writeBuffer(impl_->indexBuffer, idxs.data(), idxs.size() * sizeof(uint32));
+	const uint32 neededIdxCount = static_cast<uint32>(idxs.size());
+	if (neededIdxCount > impl_->uploadedIndexCount)
+	{
+		cmdList->writeBuffer(impl_->indexBuffer, idxs.data(), static_cast<size_t>(neededIdxCount) * sizeof(uint32));
+		impl_->uploadedIndexCount = neededIdxCount;
+	}
 
 	CameraUBO ubo;
 	ubo.viewProj = activeCamera_.viewProjectionMatrix();

@@ -33,8 +33,11 @@ void Registry::destroy(Entity entity)
 	if (!isAlive(entity))
 		return;
 
-	for (auto &pair : pools_)
-		pair.second->removeIfPresent(entity);
+	for (auto &pool : pools_)
+	{
+		if (pool)
+			pool->removeIfPresent(entity);
+	}
 
 	auto it = std::find(aliveEntities_.begin(), aliveEntities_.end(), entity);
 	if (it != aliveEntities_.end())
@@ -51,8 +54,11 @@ void Registry::destroy(Entity entity)
 
 void Registry::clear()
 {
-	for (auto &pair : pools_)
-		pair.second->clear();
+	for (auto &pool : pools_)
+	{
+		if (pool)
+			pool->clear();
+	}
 	aliveEntities_.clear();
 	generations_.clear();
 	freeIndices_.clear();

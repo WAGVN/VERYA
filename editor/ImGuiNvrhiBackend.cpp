@@ -44,6 +44,9 @@ struct ImGuiNvrhiBackend::Impl
 	nvrhi::GraphicsPipelineHandle pipeline;
 	std::unordered_map<int, std::unique_ptr<Texture2D>> managedTextures;
 	std::unordered_map<nvrhi::ITexture *, nvrhi::BindingSetHandle> bindingSets;
+	nvrhi::CommandListHandle uploadCmd;
+	std::vector<ImGuiVertexGpu> scratchVerts;
+	std::vector<uint32> scratchIndices;
 
 	void updateImGuiTexture(ImTextureData *tex)
 	{
@@ -51,7 +54,8 @@ struct ImGuiNvrhiBackend::Impl
 			return;
 		if (tex->Status == ImTextureStatus_WantCreate || tex->Status == ImTextureStatus_WantUpdates)
 		{
-			nvrhi::CommandListHandle uploadCmd = device->createCommandList();
+			if (!uploadCmd)
+				uploadCmd = device->createCommandList();
 			if (!uploadCmd)
 				return;
 			auto t = std::make_unique<Texture2D>();
@@ -133,7 +137,7 @@ bool ImGuiNvrhiBackend::initialize(nvrhi::IDevice *device, nvrhi::ICommandList *
 	    .addItem(nvrhi::BindingLayoutItem::Sampler(2));
 	impl_->bindingLayout = device->createBindingLayout(layoutDesc);
 
-	impl_->ubo = device->createBuffer(nvrhi::utils::CreateVolatileConstantBufferDesc(sizeof(ImGuiUniformData), "ImGui_UBO", 16));
+	impl_->ubo = device->createBuffer(nvrhi::utils::CreateVolatileConstantBufferDesc(sizeof(ImGuiUniformData), "ImGui_UBO", 64));
 
 	nvrhi::SamplerDesc sDesc;
 	sDesc.setAllFilters(true);
@@ -152,6 +156,9 @@ void ImGuiNvrhiBackend::shutdown()
 		return;
 	impl_->bindingSets.clear();
 	impl_->managedTextures.clear();
+	impl_->uploadCmd = nullptr;
+	impl_->scratchVerts.clear();
+	impl_->scratchIndices.clear();
 	impl_->pipeline = nullptr;
 	impl_->cachedFb = nullptr;
 	impl_->vertexBuffer = nullptr;
@@ -222,10 +229,10 @@ void ImGuiNvrhiBackend::renderDrawData(ImDrawData *drawData, nvrhi::ICommandList
 		impl_->indexBuffer = impl_->device->createBuffer(d);
 	}
 
-	std::vector<ImGuiVertexGpu> verts;
-	std::vector<uint32> indices;
-	verts.reserve(totalVerts);
-	indices.reserve(totalIndices);
+	impl_->scratchVerts.clear();
+	impl_->scratchIndices.clear();
+	impl_->scratchVerts.reserve(totalVerts);
+	impl_->scratchIndices.reserve(totalIndices);
 
 	for (int n = 0; n < drawData->CmdLists.Size; ++n)
 	{
@@ -242,14 +249,14 @@ void ImGuiNvrhiBackend::renderDrawData(ImDrawData *drawData, nvrhi::ICommandList
 			gv.col[1] = static_cast<float>((v.col >> 8) & 0xFF) / 255.0f;
 			gv.col[2] = static_cast<float>((v.col >> 16) & 0xFF) / 255.0f;
 			gv.col[3] = static_cast<float>((v.col >> 24) & 0xFF) / 255.0f;
-			verts.push_back(gv);
+			impl_->scratchVerts.push_back(gv);
 		}
 		for (int i = 0; i < dl->IdxBuffer.Size; ++i)
-			indices.push_back(static_cast<uint32>(dl->IdxBuffer[i]));
+			impl_->scratchIndices.push_back(static_cast<uint32>(dl->IdxBuffer[i]));
 	}
 
-	cmdList->writeBuffer(impl_->vertexBuffer, verts.data(), verts.size() * sizeof(ImGuiVertexGpu));
-	cmdList->writeBuffer(impl_->indexBuffer, indices.data(), indices.size() * sizeof(uint32));
+	cmdList->writeBuffer(impl_->vertexBuffer, impl_->scratchVerts.data(), impl_->scratchVerts.size() * sizeof(ImGuiVertexGpu));
+	cmdList->writeBuffer(impl_->indexBuffer, impl_->scratchIndices.data(), impl_->scratchIndices.size() * sizeof(uint32));
 
 	ImGuiUniformData ubo{};
 	ubo.scale[0] = 2.0f / drawData->DisplaySize.x;

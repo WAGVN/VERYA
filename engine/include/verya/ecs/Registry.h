@@ -3,9 +3,8 @@
 
 #include "ComponentPool.h"
 #include "Entity.h"
+#include <atomic>
 #include <memory>
-#include <typeindex>
-#include <unordered_map>
 #include <vector>
 
 namespace verya {
@@ -110,38 +109,48 @@ class Registry
 	}
 
   private:
+	static uint32 nextComponentTypeId()
+	{
+		static std::atomic<uint32> counter{ 0 };
+		return counter.fetch_add(1, std::memory_order_relaxed);
+	}
+
+	template <typename T>
+	static uint32 componentTypeId()
+	{
+		static const uint32 id = nextComponentTypeId();
+		return id;
+	}
+
 	template <typename T>
 	ComponentPool<T> *getOrCreatePool()
 	{
-		const std::type_index key(typeid(T));
-		auto it = pools_.find(key);
-		if (it != pools_.end())
-			return static_cast<ComponentPool<T> *>(it->second.get());
-
-		auto pool = std::make_unique<ComponentPool<T>>();
-		auto *raw = pool.get();
-		pools_.emplace(key, std::move(pool));
-		return raw;
+		const uint32 id = componentTypeId<T>();
+		if (id >= pools_.size())
+			pools_.resize(static_cast<size_t>(id) + 1);
+		if (!pools_[id])
+			pools_[id] = std::make_unique<ComponentPool<T>>();
+		return static_cast<ComponentPool<T> *>(pools_[id].get());
 	}
 
 	template <typename T>
 	ComponentPool<T> *findPool()
 	{
-		auto it = pools_.find(std::type_index(typeid(T)));
-		return (it != pools_.end()) ? static_cast<ComponentPool<T> *>(it->second.get()) : nullptr;
+		const uint32 id = componentTypeId<T>();
+		return (id < pools_.size() && pools_[id]) ? static_cast<ComponentPool<T> *>(pools_[id].get()) : nullptr;
 	}
 
 	template <typename T>
 	const ComponentPool<T> *findPool() const
 	{
-		auto it = pools_.find(std::type_index(typeid(T)));
-		return (it != pools_.end()) ? static_cast<const ComponentPool<T> *>(it->second.get()) : nullptr;
+		const uint32 id = componentTypeId<T>();
+		return (id < pools_.size() && pools_[id]) ? static_cast<const ComponentPool<T> *>(pools_[id].get()) : nullptr;
 	}
 
 	std::vector<uint32> generations_;
 	std::vector<uint32> freeIndices_;
 	std::vector<Entity> aliveEntities_;
-	std::unordered_map<std::type_index, std::unique_ptr<IComponentPool>> pools_;
+	std::vector<std::unique_ptr<IComponentPool>> pools_;
 };
 
 }

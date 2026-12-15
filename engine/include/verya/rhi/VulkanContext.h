@@ -15,7 +15,11 @@ struct VulkanContextDesc
 {
 	std::string appName = "Verya2D";
 	bool headless = false;
+#ifdef NDEBUG
+	bool enableValidation = false;
+#else
 	bool enableValidation = true;
+#endif
 	bool vsync = true;
 	Window *window = nullptr;
 };

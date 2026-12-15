@@ -36,6 +36,9 @@ struct Shadow2DSystem::Impl
 	uint32 vertexCapacity = 0;
 	nvrhi::IFramebuffer *cachedFb = nullptr;
 	nvrhi::GraphicsPipelineHandle pipeline;
+	std::vector<Vec2> scratchTriPositions;
+	std::vector<Vec2> scratchWorldPoly;
+	std::vector<ShadowVertex> scratchVerts;
 };
 
 ///////////////////////////////////////////////////////////
@@ -280,7 +283,7 @@ void Shadow2DSystem::renderOccluderMask(
 	nvrhi::utils::ClearColorAttachment(cmdList, fb, 0, nvrhi::Color(0.0f, 0.0f, 0.0f, 1.0f));
 
 	const Registry &reg = scene.registry();
-	std::vector<Vec2> triPositions;
+	impl_->scratchTriPositions.clear();
 
 	reg.each<Light2DComponent>([&](Entity lightEnt, const Light2DComponent &light) {
 		if (!light.enabled || !light.castShadows || light.type == Light2DType::DIRECTIONAL)
@@ -295,24 +298,24 @@ void Shadow2DSystem::renderOccluderMask(
 			const auto *occTr = reg.tryGet<Transform2DComponent>(occEnt);
 			const Vec2 offset = occTr ? occTr->position : Vec2(0.0f);
 
-			std::vector<Vec2> worldPoly;
-			worldPoly.reserve(occ.vertices.size());
+			impl_->scratchWorldPoly.clear();
+			impl_->scratchWorldPoly.reserve(occ.vertices.size());
 			for (const Vec2 &v : occ.vertices)
-				worldPoly.push_back(v + offset);
+				impl_->scratchWorldPoly.push_back(v + offset);
 
-			projectOccluderGeometry(worldPoly, lightTr->position, light.radius * 1.5f, triPositions);
+			projectOccluderGeometry(impl_->scratchWorldPoly, lightTr->position, light.radius * 1.5f, impl_->scratchTriPositions);
 		});
 	});
 
-	if (triPositions.empty())
+	if (impl_->scratchTriPositions.empty())
 		return;
 
-	std::vector<ShadowVertex> verts;
-	verts.reserve(triPositions.size());
-	for (const Vec2 &p : triPositions)
-		verts.push_back({ p, Color(1.0f, 1.0f, 1.0f, 1.0f) });
+	impl_->scratchVerts.clear();
+	impl_->scratchVerts.reserve(impl_->scratchTriPositions.size());
+	for (const Vec2 &p : impl_->scratchTriPositions)
+		impl_->scratchVerts.push_back({ p, Color(1.0f, 1.0f, 1.0f, 1.0f) });
 
-	const uint32 needed = static_cast<uint32>(verts.size());
+	const uint32 needed = static_cast<uint32>(impl_->scratchVerts.size());
 	if (needed > impl_->vertexCapacity)
 	{
 		impl_->vertexCapacity = std::max(needed, 1024u);
@@ -341,7 +344,7 @@ void Shadow2DSystem::renderOccluderMask(
 		impl_->cachedFb = fb;
 	}
 
-	cmdList->writeBuffer(impl_->vertexBuffer, verts.data(), verts.size() * sizeof(ShadowVertex));
+	cmdList->writeBuffer(impl_->vertexBuffer, impl_->scratchVerts.data(), impl_->scratchVerts.size() * sizeof(ShadowVertex));
 	ShadowCameraUBO ubo{ camera.viewProjectionMatrix() };
 	cmdList->writeBuffer(impl_->cameraCB, &ubo, sizeof(ubo));
 

@@ -62,6 +62,9 @@ class Renderer2D
 	/// Saves an offscreen RenderTarget2D to a PNG image via stb_image_write
 	static bool saveRenderTargetPNG(nvrhi::IDevice *device, nvrhi::ICommandList *cmdList, const RenderTarget2D &rt, const std::string &pngPath);
 
+	void setFrustumCulling(bool enabled) { frustumCullEnabled_ = enabled; }
+	bool isFrustumCullingEnabled() const { return frustumCullEnabled_; }
+
 	const SpriteBatchStats &lastStats() const { return batch_.stats(); }
 	const Texture2D &defaultWhiteTexture() const { return whiteTex_; }
 	const Texture2D &defaultFlatNormalTexture() const { return flatNormalTex_; }
@@ -73,6 +76,7 @@ class Renderer2D
 	Texture2D whiteTex_;
 	Texture2D flatNormalTex_;
 	Camera2D activeCamera_;
+	bool frustumCullEnabled_ = true;
 };
 
 }

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <unordered_map>
 
 namespace verya {
 
@@ -30,6 +31,7 @@ struct PostProcessPass::Impl
 	nvrhi::SamplerHandle sampler;
 	nvrhi::IFramebuffer *cachedFb = nullptr;
 	nvrhi::GraphicsPipelineHandle pipeline;
+	std::unordered_map<nvrhi::ITexture *, nvrhi::BindingSetHandle> bindingSets;
 };
 
 ///////////////////////////////////////////////////////////
@@ -77,7 +79,7 @@ bool PostProcessPass::initialize(nvrhi::IDevice *device, nvrhi::ICommandList * /
 	    .addItem(nvrhi::BindingLayoutItem::Sampler(2));
 	impl_->bindingLayout = device->createBindingLayout(layoutDesc);
 
-	impl_->ubo = device->createBuffer(nvrhi::utils::CreateVolatileConstantBufferDesc(sizeof(PostProcessUBOData), "PostProcess_UBO", 16));
+	impl_->ubo = device->createBuffer(nvrhi::utils::CreateVolatileConstantBufferDesc(sizeof(PostProcessUBOData), "PostProcess_UBO", 64));
 
 	nvrhi::SamplerDesc sDesc;
 	sDesc.setAllFilters(true);
@@ -91,6 +93,7 @@ void PostProcessPass::shutdown()
 {
 	if (!impl_)
 		return;
+	impl_->bindingSets.clear();
 	impl_->pipeline = nullptr;
 	impl_->cachedFb = nullptr;
 	impl_->sampler = nullptr;
@@ -150,11 +153,22 @@ void PostProcessPass::render(
 		impl_->cachedFb = targetFramebuffer;
 	}
 
-	nvrhi::BindingSetDesc bsDesc;
-	bsDesc.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, impl_->ubo));
-	bsDesc.addItem(nvrhi::BindingSetItem::Texture_SRV(1, sourceTex));
-	bsDesc.addItem(nvrhi::BindingSetItem::Sampler(2, impl_->sampler));
-	nvrhi::BindingSetHandle bs = impl_->device->createBindingSet(bsDesc, impl_->bindingLayout);
+	auto bsIt = impl_->bindingSets.find(sourceTex);
+	nvrhi::IBindingSet *bs = nullptr;
+	if (bsIt != impl_->bindingSets.end())
+	{
+		bs = bsIt->second.Get();
+	}
+	else
+	{
+		nvrhi::BindingSetDesc bsDesc;
+		bsDesc.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, impl_->ubo));
+		bsDesc.addItem(nvrhi::BindingSetItem::Texture_SRV(1, sourceTex));
+		bsDesc.addItem(nvrhi::BindingSetItem::Sampler(2, impl_->sampler));
+		nvrhi::BindingSetHandle created = impl_->device->createBindingSet(bsDesc, impl_->bindingLayout);
+		impl_->bindingSets[sourceTex] = created;
+		bs = created.Get();
+	}
 
 	const auto &fbInfo = targetFramebuffer->getFramebufferInfo();
 	nvrhi::GraphicsState state;

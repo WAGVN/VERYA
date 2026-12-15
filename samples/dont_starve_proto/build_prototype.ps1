@@ -1,8 +1,16 @@
 param(
     [string]$ProjectDir = "build/ds_proto_project",
     [string]$ExportDir = "dist/DontStarveProto",
-    [string]$CliExe = "build/bin/Debug/verya_cli.exe"
+    [string]$CliExe = ""
 )
+
+if (-not $CliExe) {
+    if (Test-Path "build/bin/Release/verya_cli.exe") {
+        $CliExe = "build/bin/Release/verya_cli.exe"
+    } else {
+        $CliExe = "build/bin/Debug/verya_cli.exe"
+    }
+}
 
 if (Test-Path $ProjectDir) { Remove-Item -Recurse -Force $ProjectDir }
 if (Test-Path $ExportDir) { Remove-Item -Recurse -Force $ExportDir }

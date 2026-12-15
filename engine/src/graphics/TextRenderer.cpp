@@ -4,6 +4,7 @@
 #include <nvrhi/utils.h>
 #include <algorithm>
 #include <filesystem>
+#include <unordered_map>
 
 namespace verya {
 
@@ -12,6 +13,12 @@ namespace {
 struct TextCameraUBO
 {
 	Mat4 viewProj;
+};
+
+struct CachedFontBindingSet
+{
+	nvrhi::ITexture *tex = nullptr;
+	nvrhi::BindingSetHandle bs;
 };
 
 }
@@ -30,6 +37,10 @@ struct TextRenderer::Impl
 	uint32 idxCap = 0;
 	nvrhi::IFramebuffer *cachedFb = nullptr;
 	nvrhi::GraphicsPipelineHandle pipeline;
+	std::unordered_map<const SDFFont *, CachedFontBindingSet> bindingSets;
+	std::vector<SpriteVertex> batchVerts;
+	std::vector<uint32> batchIndices;
+	uint32 lastDrawCalls = 0;
 };
 
 ///////////////////////////////////////////////////////////
@@ -93,6 +104,9 @@ void TextRenderer::shutdown()
 {
 	if (!impl_)
 		return;
+	impl_->bindingSets.clear();
+	impl_->batchVerts.clear();
+	impl_->batchIndices.clear();
 	impl_->pipeline = nullptr;
 	impl_->cachedFb = nullptr;
 	impl_->vertexBuffer = nullptr;
@@ -124,10 +138,12 @@ void TextRenderer::submitBitmapText(
 	const float scale = (font.lineHeight() > 0.0f) ? (fontSize / font.lineHeight()) : 1.0f;
 	float cursorX = position.x;
 	float cursorY = position.y;
-	const std::vector<uint32> cps = SDFFont::decodeUTF8(utf8Text);
+	size_t idx = 0;
+	const size_t len = utf8Text.size();
 
-	for (uint32 cp : cps)
+	while (idx < len)
 	{
+		const uint32 cp = SDFFont::nextCodepoint(utf8Text, idx);
 		if (cp == '\n')
 		{
 			cursorX = position.x;
@@ -170,8 +186,11 @@ Vec2 TextRenderer::measureText(SDFFont &font, const std::string &utf8Text, float
 	float maxX = 0.0f;
 	float totalH = fontSize;
 
-	for (uint32 cp : SDFFont::decodeUTF8(utf8Text))
+	size_t idx = 0;
+	const size_t len = utf8Text.size();
+	while (idx < len)
 	{
+		const uint32 cp = SDFFont::nextCodepoint(utf8Text, idx);
 		if (cp == '\n')
 		{
 			maxX = std::max(maxX, curX);
@@ -186,11 +205,16 @@ Vec2 TextRenderer::measureText(SDFFont &font, const std::string &utf8Text, float
 	return Vec2(maxX, totalH);
 }
 
-void TextRenderer::drawSDFText(
-    nvrhi::IDevice *device,
-    nvrhi::ICommandList *cmdList,
-    nvrhi::IFramebuffer *targetFramebuffer,
-    const Camera2D &camera,
+void TextRenderer::beginSDFBatch()
+{
+	if (!impl_)
+		return;
+	impl_->batchVerts.clear();
+	impl_->batchIndices.clear();
+	impl_->lastDrawCalls = 0;
+}
+
+void TextRenderer::submitSDFText(
     SDFFont &font,
     const std::string &utf8Text,
     const Vec2 &position,
@@ -198,23 +222,20 @@ void TextRenderer::drawSDFText(
     const Color &color,
     float maxWidth)
 {
-	if (!impl_->device || !cmdList || !targetFramebuffer || !font.isLoaded())
-		return;
-
-	font.ensureGlyphsForText(utf8Text);
-	if (!font.syncGpuTexture(device, cmdList))
+	if (!impl_ || !font.isLoaded() || utf8Text.empty())
 		return;
 
 	const float baseH = std::max(1.0f, font.lineHeight());
 	const float scale = fontSize / baseH;
 
-	std::vector<SpriteVertex> verts;
-	std::vector<uint32> indices;
 	float cursorX = position.x;
 	float cursorY = position.y;
+	size_t idx = 0;
+	const size_t len = utf8Text.size();
 
-	for (uint32 cp : SDFFont::decodeUTF8(utf8Text))
+	while (idx < len)
 	{
+		const uint32 cp = SDFFont::nextCodepoint(utf8Text, idx);
 		if (cp == '\n')
 		{
 			cursorX = position.x;
@@ -243,43 +264,57 @@ void TextRenderer::drawSDFText(
 			const float vTop = gm->uvRect.y;
 			const float vBot = gm->uvRect.y + gm->uvRect.h;
 
-			const uint32 baseV = static_cast<uint32>(verts.size());
-			verts.push_back({ Vec2(gx, gyBot), Vec2(u0, vBot), color });
-			verts.push_back({ Vec2(gxRight, gyBot), Vec2(u1, vBot), color });
-			verts.push_back({ Vec2(gxRight, gyTop), Vec2(u1, vTop), color });
-			verts.push_back({ Vec2(gx, gyTop), Vec2(u0, vTop), color });
+			const uint32 baseV = static_cast<uint32>(impl_->batchVerts.size());
+			impl_->batchVerts.push_back({ Vec2(gx, gyBot), Vec2(u0, vBot), color });
+			impl_->batchVerts.push_back({ Vec2(gxRight, gyBot), Vec2(u1, vBot), color });
+			impl_->batchVerts.push_back({ Vec2(gxRight, gyTop), Vec2(u1, vTop), color });
+			impl_->batchVerts.push_back({ Vec2(gx, gyTop), Vec2(u0, vTop), color });
 
-			indices.push_back(baseV + 0);
-			indices.push_back(baseV + 1);
-			indices.push_back(baseV + 2);
-			indices.push_back(baseV + 2);
-			indices.push_back(baseV + 3);
-			indices.push_back(baseV + 0);
+			impl_->batchIndices.push_back(baseV + 0);
+			impl_->batchIndices.push_back(baseV + 1);
+			impl_->batchIndices.push_back(baseV + 2);
+			impl_->batchIndices.push_back(baseV + 2);
+			impl_->batchIndices.push_back(baseV + 3);
+			impl_->batchIndices.push_back(baseV + 0);
 		}
 		cursorX += gm->advanceX * scale;
 	}
+}
 
-	if (verts.empty())
+void TextRenderer::flushSDFBatch(
+    nvrhi::IDevice *device,
+    nvrhi::ICommandList *cmdList,
+    nvrhi::IFramebuffer *targetFramebuffer,
+    const Camera2D &camera,
+    SDFFont &font)
+{
+	if (!impl_ || !impl_->device || !cmdList || !targetFramebuffer || !font.isLoaded())
+		return;
+	if (impl_->batchVerts.empty() || impl_->batchIndices.empty())
+		return;
+	if (!font.syncGpuTexture(device, cmdList))
 		return;
 
-	const uint32 neededV = static_cast<uint32>(verts.size());
-	const uint32 neededI = static_cast<uint32>(indices.size());
+	const uint32 neededV = static_cast<uint32>(impl_->batchVerts.size());
+	const uint32 neededI = static_cast<uint32>(impl_->batchIndices.size());
 	if (neededV > impl_->vertCap)
 	{
-		impl_->vertCap = std::max(neededV, 1024u);
+		impl_->vertCap = std::max(neededV, 2048u);
 		nvrhi::BufferDesc d;
 		d.byteSize = static_cast<uint64>(impl_->vertCap) * sizeof(SpriteVertex);
 		d.isVertexBuffer = true;
+		d.debugName = "TextRenderer_VB";
 		d.initialState = nvrhi::ResourceStates::VertexBuffer;
 		d.keepInitialState = true;
 		impl_->vertexBuffer = impl_->device->createBuffer(d);
 	}
 	if (neededI > impl_->idxCap)
 	{
-		impl_->idxCap = std::max(neededI, 2048u);
+		impl_->idxCap = std::max(neededI, 4096u);
 		nvrhi::BufferDesc d;
 		d.byteSize = static_cast<uint64>(impl_->idxCap) * sizeof(uint32);
 		d.isIndexBuffer = true;
+		d.debugName = "TextRenderer_IB";
 		d.initialState = nvrhi::ResourceStates::IndexBuffer;
 		d.keepInitialState = true;
 		impl_->indexBuffer = impl_->device->createBuffer(d);
@@ -310,17 +345,23 @@ void TextRenderer::drawSDFText(
 		impl_->cachedFb = targetFramebuffer;
 	}
 
-	cmdList->writeBuffer(impl_->vertexBuffer, verts.data(), verts.size() * sizeof(SpriteVertex));
-	cmdList->writeBuffer(impl_->indexBuffer, indices.data(), indices.size() * sizeof(uint32));
+	cmdList->writeBuffer(impl_->vertexBuffer, impl_->batchVerts.data(), impl_->batchVerts.size() * sizeof(SpriteVertex));
+	cmdList->writeBuffer(impl_->indexBuffer, impl_->batchIndices.data(), impl_->batchIndices.size() * sizeof(uint32));
 	TextCameraUBO ubo{ camera.viewProjectionMatrix() };
 	cmdList->writeBuffer(impl_->cameraCB, &ubo, sizeof(ubo));
 
-	nvrhi::BindingSetDesc bsDesc;
-	bsDesc.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, impl_->cameraCB));
-	bsDesc.addItem(nvrhi::BindingSetItem::Texture_SRV(1, font.gpuTexture().handle()));
-	bsDesc.addItem(nvrhi::BindingSetItem::Texture_SRV(2, font.gpuTexture().handle()));
-	bsDesc.addItem(nvrhi::BindingSetItem::Sampler(3, font.gpuTexture().sampler()));
-	nvrhi::BindingSetHandle bs = impl_->device->createBindingSet(bsDesc, impl_->bindingLayout);
+	nvrhi::ITexture *fontTex = font.gpuTexture().handle();
+	CachedFontBindingSet &cached = impl_->bindingSets[&font];
+	if (!cached.bs || cached.tex != fontTex)
+	{
+		nvrhi::BindingSetDesc bsDesc;
+		bsDesc.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, impl_->cameraCB));
+		bsDesc.addItem(nvrhi::BindingSetItem::Texture_SRV(1, fontTex));
+		bsDesc.addItem(nvrhi::BindingSetItem::Texture_SRV(2, fontTex));
+		bsDesc.addItem(nvrhi::BindingSetItem::Sampler(3, font.gpuTexture().sampler()));
+		cached.tex = fontTex;
+		cached.bs = impl_->device->createBindingSet(bsDesc, impl_->bindingLayout);
+	}
 
 	const auto &fbInfo = targetFramebuffer->getFramebufferInfo();
 	nvrhi::GraphicsState state;
@@ -328,7 +369,7 @@ void TextRenderer::drawSDFText(
 	state.framebuffer = targetFramebuffer;
 	state.viewport.addViewport(nvrhi::Viewport(static_cast<float>(fbInfo.width), static_cast<float>(fbInfo.height)));
 	state.viewport.addScissorRect(nvrhi::Rect(0, static_cast<int>(fbInfo.width), 0, static_cast<int>(fbInfo.height)));
-	state.bindings = { bs };
+	state.bindings = { cached.bs.Get() };
 	state.vertexBuffers = {
 		{ impl_->vertexBuffer, 0, 0 }
 	};
@@ -338,6 +379,29 @@ void TextRenderer::drawSDFText(
 	nvrhi::DrawArguments args;
 	args.vertexCount = neededI;
 	cmdList->drawIndexed(args);
+	impl_->lastDrawCalls = 1;
+}
+
+void TextRenderer::drawSDFText(
+    nvrhi::IDevice *device,
+    nvrhi::ICommandList *cmdList,
+    nvrhi::IFramebuffer *targetFramebuffer,
+    const Camera2D &camera,
+    SDFFont &font,
+    const std::string &utf8Text,
+    const Vec2 &position,
+    float fontSize,
+    const Color &color,
+    float maxWidth)
+{
+	beginSDFBatch();
+	submitSDFText(font, utf8Text, position, fontSize, color, maxWidth);
+	flushSDFBatch(device, cmdList, targetFramebuffer, camera, font);
+}
+
+uint32 TextRenderer::lastDrawCalls() const
+{
+	return impl_ ? impl_->lastDrawCalls : 0;
 }
 
 }

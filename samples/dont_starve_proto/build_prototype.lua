@@ -8,18 +8,19 @@ if not projDir or projDir == "" then
 end
 
 -- 1. Generate stylized pixel-art textures, normal maps, and WAV sound effects
-assert(editor.generatePng("assets/player.png", 48, 64, 220, 200, 175, 255, "frame"))
+assert(editor.generatePng("assets/player.png", 48, 64, 220, 200, 175, 255, "survivor"))
 assert(editor.generateNormalMapPng("assets/player_n.png", 48, 64))
-assert(editor.generatePng("assets/pine_tree.png", 64, 96, 38, 92, 46, 255, "frame"))
+assert(editor.generatePng("assets/pine_tree.png", 64, 96, 38, 108, 52, 255, "pine_tree"))
 assert(editor.generateNormalMapPng("assets/pine_tree_n.png", 64, 96))
-assert(editor.generatePng("assets/berry_bush.png", 48, 48, 52, 128, 56, 255, "circle"))
-assert(editor.generatePng("assets/boulder.png", 48, 40, 128, 132, 138, 255, "circle"))
-assert(editor.generatePng("assets/campfire.png", 48, 48, 210, 110, 35, 255, "circle"))
+assert(editor.generatePng("assets/berry_bush.png", 48, 48, 44, 132, 56, 255, "berry_bush"))
+assert(editor.generatePng("assets/boulder.png", 48, 40, 132, 138, 148, 255, "boulder"))
+assert(editor.generatePng("assets/campfire.png", 48, 48, 220, 120, 35, 255, "campfire"))
 assert(editor.generateNormalMapPng("assets/campfire_n.png", 48, 48))
-assert(editor.generatePng("assets/dropped_berry.png", 24, 24, 210, 45, 65, 255, "circle"))
-assert(editor.generatePng("assets/tiles.png", 64, 32, 86, 118, 62, 255, "checker"))
-assert(editor.generatePng("assets/clouds.png", 256, 128, 220, 230, 245, 70, "circle"))
-assert(editor.generatePng("assets/ui_panel.png", 48, 48, 26, 28, 36, 220, "frame"))
+assert(editor.generatePng("assets/dropped_berry.png", 24, 24, 216, 38, 64, 255, "berry_item"))
+assert(editor.generatePng("assets/tiles.png", 128, 64, 68, 122, 62, 255, "grass_tiles"))
+assert(editor.generatePng("assets/clouds.png", 256, 128, 235, 242, 255, 55, "cloud_wisp"))
+assert(editor.generatePng("assets/ui_panel.png", 48, 48, 22, 26, 34, 228, "ui_card"))
+assert(editor.generatePng("assets/ui_button.png", 48, 36, 38, 46, 60, 235, "ui_button"))
 
 assert(editor.generateWav("assets/chop.wav", 210.0, 0.14))
 assert(editor.generateWav("assets/harvest.wav", 520.0, 0.12))
@@ -34,7 +35,7 @@ editor.writeTextFile("assets/clearing.tmj", [[{
   "height": 16,
   "tilewidth": 64,
   "tileheight": 64,
-  "tilesets": [{"firstgid": 1, "name": "meadow", "tilewidth": 64, "tileheight": 64, "tilecount": 2, "columns": 2, "image": "tiles.png", "imagewidth": 64, "imageheight": 32}],
+  "tilesets": [{"firstgid": 1, "name": "meadow", "tilewidth": 64, "tileheight": 64, "tilecount": 2, "columns": 2, "image": "tiles.png", "imagewidth": 128, "imageheight": 64}],
   "layers": [
     {"type": "tilelayer", "name": "Meadow", "width": 16, "height": 16, "data": [
       1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
@@ -69,8 +70,22 @@ local state = {
 	dayCount = 1,
 	campfireBuilt = false,
 	campfireEntity = 0,
-	flickerTime = 0.0
+	flickerTime = 0.0,
+	hud = {},
+	lastHudKey = ""
 }
+
+local function cacheHUD()
+	state.hud.lblHp = verya.entity.find("HUD_HealthLabel")
+	state.hud.lblHu = verya.entity.find("HUD_HungerLabel")
+	state.hud.lblSa = verya.entity.find("HUD_SanityLabel")
+	state.hud.lblInv = verya.entity.find("HUD_InventoryLabel")
+	state.hud.btnCraft = verya.entity.find("HUD_CraftBtn")
+	state.hud.btnEat = verya.entity.find("HUD_EatBtn")
+	state.hud.barHp = verya.entity.find("HUD_HealthBar")
+	state.hud.barHu = verya.entity.find("HUD_HungerBar")
+	state.hud.barSa = verya.entity.find("HUD_SanityBar")
+end
 
 local function updateHUD()
 	local isZh = (verya.i18n.getLanguage() == "zh-CN")
@@ -83,40 +98,40 @@ local function updateHUD()
 		phase = isZh and "白天" or "Day"
 	end
 
-	local lblHp = verya.entity.find("HUD_HealthLabel")
-	local lblHu = verya.entity.find("HUD_HungerLabel")
-	local lblSa = verya.entity.find("HUD_SanityLabel")
-	local lblInv = verya.entity.find("HUD_InventoryLabel")
-	local btnCraft = verya.entity.find("HUD_CraftBtn")
-	local btnEat = verya.entity.find("HUD_EatBtn")
-	local barHp = verya.entity.find("HUD_HealthBar")
-	local barHu = verya.entity.find("HUD_HungerBar")
-	local barSa = verya.entity.find("HUD_SanityBar")
+	local hpInt = math.floor(state.health)
+	local huInt = math.floor(state.hunger)
+	local saInt = math.floor(state.sanity)
+	local hudKey = string.format("%s|%s|%d|%d|%d|%d|%d|%d",
+		isZh and "zh" or "en", phase, state.dayCount, hpInt, huInt, saInt, state.wood, state.berries)
 
-	if lblHp ~= 0 then
-		verya.ui.setText(lblHp, string.format("%s: %d", isZh and "生命" or "Health", math.floor(state.health)))
+	if state.hud.barHp ~= 0 then verya.ui.setProgress(state.hud.barHp, state.health / 100.0) end
+	if state.hud.barHu ~= 0 then verya.ui.setProgress(state.hud.barHu, state.hunger / 100.0) end
+	if state.hud.barSa ~= 0 then verya.ui.setProgress(state.hud.barSa, state.sanity / 100.0) end
+
+	if hudKey == state.lastHudKey then return end
+	state.lastHudKey = hudKey
+
+	if state.hud.lblHp ~= 0 then
+		verya.ui.setText(state.hud.lblHp, string.format("%s  %d / 100", isZh and "生命" or "Health", hpInt))
 	end
-	if lblHu ~= 0 then
-		verya.ui.setText(lblHu, string.format("%s: %d", isZh and "饥饿" or "Hunger", math.floor(state.hunger)))
+	if state.hud.lblHu ~= 0 then
+		verya.ui.setText(state.hud.lblHu, string.format("%s  %d / 100", isZh and "饥饿" or "Hunger", huInt))
 	end
-	if lblSa ~= 0 then
-		verya.ui.setText(lblSa, string.format("%s: %d", isZh and "理智" or "Sanity", math.floor(state.sanity)))
+	if state.hud.lblSa ~= 0 then
+		verya.ui.setText(state.hud.lblSa, string.format("%s  %d / 100", isZh and "理智" or "Sanity", saInt))
 	end
-	if lblInv ~= 0 then
-		verya.ui.setText(lblInv, string.format("%s %d | %s: %d  %s: %d",
+	if state.hud.lblInv ~= 0 then
+		verya.ui.setText(state.hud.lblInv, string.format("%s %d  |  %s: %d   %s: %d",
 			phase, state.dayCount,
 			isZh and "木材" or "Wood", state.wood,
 			isZh and "浆果" or "Berries", state.berries))
 	end
-	if btnCraft ~= 0 then
-		verya.ui.setText(btnCraft, isZh and "[C] 建造营火(2木)" or "[C] Craft Campfire(2W)")
+	if state.hud.btnCraft ~= 0 then
+		verya.ui.setText(state.hud.btnCraft, isZh and "[C] 建造营火 (2木)" or "[C] Craft Campfire (2W)")
 	end
-	if btnEat ~= 0 then
-		verya.ui.setText(btnEat, isZh and "[B] 食用浆果" or "[B] Eat Berry")
+	if state.hud.btnEat ~= 0 then
+		verya.ui.setText(state.hud.btnEat, isZh and "[B] 食用浆果" or "[B] Eat Berry")
 	end
-	if barHp ~= 0 then verya.ui.setProgress(barHp, state.health / 100.0) end
-	if barHu ~= 0 then verya.ui.setProgress(barHu, state.hunger / 100.0) end
-	if barSa ~= 0 then verya.ui.setProgress(barSa, state.sanity / 100.0) end
 end
 
 local function craftCampfire()
@@ -183,6 +198,7 @@ end
 function onCreate()
 	verya.i18n.setLanguage("en")
 	verya.audio.playMusic("assets/night_wind.wav", true, 0.25, 0.3)
+	cacheHUD()
 	updateHUD()
 end
 
@@ -332,10 +348,11 @@ editor.componentSet(cam, "Camera2D", '{"primary":true,"zoom":1.0,"pixelPerfect":
 editor.componentSet(cam, "AudioListener2D", '{"active":true,"masterVolume":1.0}')
 
 local clouds = editor.entityCreate("CloudParallax")
-editor.componentSet(clouds, "Parallax", '{"texture":{"pathHint":"assets/clouds.png"},"scrollFactor":[0.3,0.2],"repeatX":true,"repeatY":true,"autoVelocity":[8.0,2.0],"size":[256,128],"layer":-50}')
+editor.componentSet(clouds, "Parallax", '{"texture":{"pathHint":"assets/clouds.png"},"scrollFactor":[0.3,0.2],"repeatX":true,"repeatY":true,"autoVelocity":[10.0,3.0],"size":[320,160],"tint":[1.0,1.0,1.0,0.20],"layer":20}')
 
 local ground = editor.entityCreate("MeadowGround")
-editor.componentSet(ground, "Tilemap", '{"tilemap":{"pathHint":"assets/clearing.tmj"},"chunkSize":8,"activeRadiusChunks":2,"sortLayer":-10}')
+editor.componentSet(ground, "Transform2D", '{"position":[-512,512]}')
+editor.componentSet(ground, "Tilemap", '{"tilemap":{"pathHint":"assets/clearing.tmj"},"chunkSize":8,"activeRadiusChunks":3,"sortLayer":-10}')
 
 local player = editor.entityCreate("SurvivorPlayer")
 editor.componentSet(player, "Transform2D", '{"position":[0,0]}')
@@ -367,39 +384,47 @@ editor.componentSet(rock, "Transform2D", '{"position":[-180,-100]}')
 editor.componentSet(rock, "Sprite", '{"texture":{"pathHint":"assets/boulder.png"},"size":[48,40],"layer":0}')
 editor.componentSet(rock, "ShadowOccluder2D", '{"vertices":[[-20,-14],[20,-14],[20,14],[-20,14]],"enabled":true}')
 
--- Bilingual Survival HUD
+-- Bilingual Survival HUD (clean top-left stats card, top-center world bar, bottom-center action bar)
 local hud = editor.entityCreate("SurvivalHUD")
 editor.componentSet(hud, "UICanvas", '{"referenceWidth":1280,"referenceHeight":720}')
 
 local pStats = editor.entityCreate("HUD_StatsPanel", hud)
-editor.componentSet(pStats, "UIElement", '{"widgetType":0,"position":[16,16],"size":[260,150],"texture":{"pathHint":"assets/ui_panel.png"},"nineSlice":{"left":6,"right":6,"top":6,"bottom":6}}')
+editor.componentSet(pStats, "UIElement", '{"widgetType":0,"position":[16,16],"size":[256,144],"texture":{"pathHint":"assets/ui_panel.png"},"nineSlice":{"left":8,"right":8,"top":8,"bottom":8}}')
 
 local lblHp = editor.entityCreate("HUD_HealthLabel", hud)
-editor.componentSet(lblHp, "UIElement", '{"widgetType":1,"position":[28,24],"size":[220,24],"text":"Health: 100","fontSize":18}')
+editor.componentSet(lblHp, "UIElement", '{"widgetType":1,"position":[28,24],"size":[232,20],"text":"Health  100 / 100","fontSize":15}')
 local barHp = editor.entityCreate("HUD_HealthBar", hud)
-editor.componentSet(barHp, "UIElement", '{"widgetType":3,"position":[28,48],"size":[220,14],"fillColor":[0.85,0.22,0.22,1.0],"progress":1.0}')
+editor.componentSet(barHp, "UIElement", '{"widgetType":3,"position":[28,46],"size":[232,14],"fillColor":[0.86,0.25,0.28,1.0],"progress":1.0}')
 
 local lblHu = editor.entityCreate("HUD_HungerLabel", hud)
-editor.componentSet(lblHu, "UIElement", '{"widgetType":1,"position":[28,68],"size":[220,24],"text":"Hunger: 100","fontSize":18}')
+editor.componentSet(lblHu, "UIElement", '{"widgetType":1,"position":[28,66],"size":[232,20],"text":"Hunger  100 / 100","fontSize":15}')
 local barHu = editor.entityCreate("HUD_HungerBar", hud)
-editor.componentSet(barHu, "UIElement", '{"widgetType":3,"position":[28,92],"size":[220,14],"fillColor":[0.92,0.68,0.18,1.0],"progress":1.0}')
+editor.componentSet(barHu, "UIElement", '{"widgetType":3,"position":[28,88],"size":[232,14],"fillColor":[0.92,0.68,0.20,1.0],"progress":1.0}')
 
 local lblSa = editor.entityCreate("HUD_SanityLabel", hud)
-editor.componentSet(lblSa, "UIElement", '{"widgetType":1,"position":[28,112],"size":[220,24],"text":"Sanity: 100","fontSize":18}')
+editor.componentSet(lblSa, "UIElement", '{"widgetType":1,"position":[28,108],"size":[232,20],"text":"Sanity  100 / 100","fontSize":15}')
 local barSa = editor.entityCreate("HUD_SanityBar", hud)
-editor.componentSet(barSa, "UIElement", '{"widgetType":3,"position":[28,136],"size":[220,14],"fillColor":[0.35,0.65,0.95,1.0],"progress":1.0}')
+editor.componentSet(barSa, "UIElement", '{"widgetType":3,"position":[28,130],"size":[232,14],"fillColor":[0.34,0.66,0.96,1.0],"progress":1.0}')
 
+local pTopBar = editor.entityCreate("HUD_TopBar", hud)
+editor.componentSet(pTopBar, "UIElement", '{"widgetType":0,"position":[430,16],"size":[420,36],"texture":{"pathHint":"assets/ui_panel.png"},"nineSlice":{"left":8,"right":8,"top":8,"bottom":8}}')
 local lblInv = editor.entityCreate("HUD_InventoryLabel", hud)
-editor.componentSet(lblInv, "UIElement", '{"widgetType":1,"position":[300,24],"size":[420,28],"text":"Day 1 | Wood: 0 Berries: 2","fontSize":18}')
+editor.componentSet(lblInv, "UIElement", '{"widgetType":1,"position":[442,20],"size":[396,28],"text":"Day 1  |  Wood: 0   Berries: 2","fontSize":16}')
+
+local pActionBar = editor.entityCreate("HUD_ActionBar", hud)
+editor.componentSet(pActionBar, "UIElement", '{"widgetType":0,"position":[270,654],"size":[740,50],"texture":{"pathHint":"assets/ui_panel.png"},"nineSlice":{"left":8,"right":8,"top":8,"bottom":8}}')
 
 local btnCraft = editor.entityCreate("HUD_CraftBtn", hud)
-editor.componentSet(btnCraft, "UIElement", '{"widgetType":2,"position":[16,180],"size":[210,36],"text":"[C] Craft Campfire(2W)","onClickAction":"craft_campfire","fontSize":16,"texture":{"pathHint":"assets/ui_panel.png"}}')
+editor.componentSet(btnCraft, "UIElement", '{"widgetType":2,"position":[284,661],"size":[216,36],"text":"[C] Craft Campfire (2W)","onClickAction":"craft_campfire","fontSize":14,"texture":{"pathHint":"assets/ui_button.png"},"nineSlice":{"left":6,"right":6,"top":6,"bottom":6}}')
 
 local btnEat = editor.entityCreate("HUD_EatBtn", hud)
-editor.componentSet(btnEat, "UIElement", '{"widgetType":2,"position":[16,224],"size":[160,36],"text":"[B] Eat Berry","onClickAction":"eat_berry","fontSize":16,"texture":{"pathHint":"assets/ui_panel.png"}}')
+editor.componentSet(btnEat, "UIElement", '{"widgetType":2,"position":[510,661],"size":[156,36],"text":"[B] Eat Berry","onClickAction":"eat_berry","fontSize":14,"texture":{"pathHint":"assets/ui_button.png"},"nineSlice":{"left":6,"right":6,"top":6,"bottom":6}}')
 
 local btnLang = editor.entityCreate("HUD_LangBtn", hud)
-editor.componentSet(btnLang, "UIElement", '{"widgetType":2,"position":[16,268],"size":[160,36],"text":"EN / 中文 [L]","onClickAction":"toggle_lang","fontSize":16,"texture":{"pathHint":"assets/ui_panel.png"}}')
+editor.componentSet(btnLang, "UIElement", '{"widgetType":2,"position":[676,661],"size":[138,36],"text":"EN / 中文 [L]","onClickAction":"toggle_lang","fontSize":14,"texture":{"pathHint":"assets/ui_button.png"},"nineSlice":{"left":6,"right":6,"top":6,"bottom":6}}')
+
+local lblControls = editor.entityCreate("HUD_ControlsHint", hud)
+editor.componentSet(lblControls, "UIElement", '{"widgetType":1,"position":[824,665],"size":[178,28],"text":"[WASD] Move  [E] Harvest","fontSize":13}')
 
 assert(editor.sceneSave("scenes/main.vscene"))
 assert(editor.assetScan() >= 15)

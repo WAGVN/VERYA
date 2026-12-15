@@ -101,7 +101,9 @@ struct VulkanContext::Impl
 
 	nvrhi::vulkan::DeviceHandle rawVkDevice;
 	nvrhi::DeviceHandle nvrhiDevice;
-	nvrhi::CommandListHandle commandList;
+	nvrhi::CommandListHandle commandLists[MAX_FRAMES_IN_FLIGHT];
+	nvrhi::EventQueryHandle frameQueries[MAX_FRAMES_IN_FLIGHT];
+	bool frameQueryPending[MAX_FRAMES_IN_FLIGHT] = { false, false };
 
 	bool valid = false;
 
@@ -364,7 +366,12 @@ struct VulkanContext::Impl
 		else
 			nvrhiDevice = rawVkDevice;
 
-		commandList = nvrhiDevice->createCommandList();
+		for (uint32 i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i)
+		{
+			commandLists[i] = nvrhiDevice->createCommandList();
+			frameQueries[i] = nvrhiDevice->createEventQuery();
+			frameQueryPending[i] = false;
+		}
 		VERYA_LOG_INFO("RHI", "Initialized NVRHI Vulkan on GPU: ", gpuNameStr, (desc.headless ? " (Headless)" : ""));
 		return true;
 	}
@@ -462,14 +469,19 @@ struct VulkanContext::Impl
 			VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, surface, &pmCount, nullptr);
 			std::vector<VkPresentModeKHR> modes(pmCount);
 			VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, surface, &pmCount, modes.data());
+			bool hasMailbox = false;
+			bool hasImmediate = false;
 			for (VkPresentModeKHR m : modes)
 			{
-				if (m == VK_PRESENT_MODE_IMMEDIATE_KHR)
-				{
-					presentMode = m;
-					break;
-				}
+				if (m == VK_PRESENT_MODE_MAILBOX_KHR)
+					hasMailbox = true;
+				else if (m == VK_PRESENT_MODE_IMMEDIATE_KHR)
+					hasImmediate = true;
 			}
+			if (hasMailbox)
+				presentMode = VK_PRESENT_MODE_MAILBOX_KHR;
+			else if (hasImmediate)
+				presentMode = VK_PRESENT_MODE_IMMEDIATE_KHR;
 		}
 
 		VkSwapchainCreateInfoKHR scInfo{};
@@ -593,7 +605,12 @@ void VulkanContext::shutdown()
 	if (impl_->device != VK_NULL_HANDLE)
 		VULKAN_HPP_DEFAULT_DISPATCHER.vkDeviceWaitIdle(impl_->device);
 
-	impl_->commandList = nullptr;
+	for (uint32 i = 0; i < Impl::MAX_FRAMES_IN_FLIGHT; ++i)
+	{
+		impl_->commandLists[i] = nullptr;
+		impl_->frameQueries[i] = nullptr;
+		impl_->frameQueryPending[i] = false;
+	}
 	impl_->destroySwapchain();
 
 	impl_->nvrhiDevice = nullptr;
@@ -654,6 +671,13 @@ bool VulkanContext::beginFrame()
 	if (impl_->desc.headless)
 		return true;
 
+	if (impl_->frameQueryPending[impl_->frameIndex] && impl_->frameQueries[impl_->frameIndex])
+	{
+		impl_->nvrhiDevice->waitEventQuery(impl_->frameQueries[impl_->frameIndex]);
+		impl_->nvrhiDevice->resetEventQuery(impl_->frameQueries[impl_->frameIndex]);
+		impl_->frameQueryPending[impl_->frameIndex] = false;
+	}
+
 	VkSemaphore acqSem = impl_->acquireSemaphores[impl_->frameIndex];
 	const VkResult res = VULKAN_HPP_DEFAULT_DISPATCHER.vkAcquireNextImageKHR(impl_->device, impl_->swapchain, UINT64_MAX, acqSem, VK_NULL_HANDLE, &impl_->currentImageIndex);
 	if (res == VK_ERROR_OUT_OF_DATE_KHR)
@@ -675,6 +699,12 @@ bool VulkanContext::endFrame()
 	{
 		impl_->nvrhiDevice->runGarbageCollection();
 		return true;
+	}
+
+	if (impl_->frameQueries[impl_->frameIndex])
+	{
+		impl_->nvrhiDevice->setEventQuery(impl_->frameQueries[impl_->frameIndex], nvrhi::CommandQueue::Graphics);
+		impl_->frameQueryPending[impl_->frameIndex] = true;
 	}
 
 	VkSemaphore presSem = impl_->presentSemaphores[impl_->frameIndex];
@@ -721,7 +751,7 @@ nvrhi::IDevice *VulkanContext::device() const
 
 nvrhi::ICommandList *VulkanContext::commandList() const
 {
-	return impl_->commandList.Get();
+	return impl_->commandLists[impl_->frameIndex].Get();
 }
 
 nvrhi::ITexture *VulkanContext::currentBackbuffer() const

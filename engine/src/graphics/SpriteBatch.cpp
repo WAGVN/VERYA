@@ -11,9 +11,10 @@ namespace verya {
 void SpriteBatch::clear()
 {
 	items_.clear();
+	sortEntries_.clear();
 	vertices_.clear();
-	indices_.clear();
 	batches_.clear();
+	culledSprites_ = 0;
 	stats_ = SpriteBatchStats{};
 }
 
@@ -25,24 +26,46 @@ void SpriteBatch::submit(const SpriteDrawItem &item)
 void SpriteBatch::buildBatches()
 {
 	vertices_.clear();
-	indices_.clear();
 	batches_.clear();
 	stats_ = SpriteBatchStats{};
+	stats_.culledSprites = culledSprites_;
 
 	if (items_.empty())
-		return;
-
-	std::stable_sort(items_.begin(), items_.end(), [](const SpriteDrawItem &a, const SpriteDrawItem &b) {
-		return a.sortKey < b.sortKey;
-	});
-
-	stats_.submittedSprites = static_cast<uint32>(items_.size());
-
-	for (const SpriteDrawItem &item : items_)
 	{
-		const uint32 startIdx = static_cast<uint32>(indices_.size());
+		indices_.clear();
+		generatedQuadLutCount_ = 0;
+		return;
+	}
+
+	const uint32 count = static_cast<uint32>(items_.size());
+	sortEntries_.resize(count);
+	bool alreadySorted = true;
+	uint64 prevKey = 0;
+	for (uint32 i = 0; i < count; ++i)
+	{
+		const uint64 k = items_[i].sortKey.value;
+		sortEntries_[i] = { k, i };
+		if (i > 0 && k < prevKey)
+			alreadySorted = false;
+		prevKey = k;
+	}
+	if (!alreadySorted)
+	{
+		std::stable_sort(sortEntries_.begin(), sortEntries_.end(), [](const SortEntry &a, const SortEntry &b) {
+			return a.key < b.key;
+		});
+	}
+
+	vertices_.reserve(static_cast<size_t>(count) * 4);
+	stats_.submittedSprites = count;
+
+	for (const SortEntry &entry : sortEntries_)
+	{
+		const SpriteDrawItem &item = items_[entry.index];
+		const uint32 startIdx = (static_cast<uint32>(vertices_.size()) / 4) * 6;
 		emitSpriteQuads(item);
-		const uint32 addedIndices = static_cast<uint32>(indices_.size()) - startIdx;
+		const uint32 endIdx = (static_cast<uint32>(vertices_.size()) / 4) * 6;
+		const uint32 addedIndices = endIdx - startIdx;
 		if (addedIndices == 0)
 			continue;
 
@@ -69,12 +92,57 @@ void SpriteBatch::buildBatches()
 		}
 	}
 
+	// Maintain sequential quad index array [0,1,2,2,3,0, ...] without regenerating already-populated entries
+	const uint32 totalQuads = stats_.emittedQuads;
+	const uint32 neededIndices = totalQuads * 6;
+	const uint32 prevQuads = static_cast<uint32>(indices_.size() / 6);
+	indices_.resize(neededIndices);
+	if (totalQuads > prevQuads)
+	{
+		for (uint32 q = prevQuads; q < totalQuads; ++q)
+		{
+			const uint32 baseV = q * 4;
+			const size_t baseI = static_cast<size_t>(q) * 6;
+			indices_[baseI + 0] = baseV + 0;
+			indices_[baseI + 1] = baseV + 1;
+			indices_[baseI + 2] = baseV + 2;
+			indices_[baseI + 3] = baseV + 2;
+			indices_[baseI + 4] = baseV + 3;
+			indices_[baseI + 5] = baseV + 0;
+		}
+	}
+
 	stats_.drawCalls = static_cast<uint32>(batches_.size());
 }
 
 ///////////////////////////////////////////////////////////
 // PRIVATE FUNCTIONS
 ///////////////////////////////////////////////////////////
+
+void SpriteBatch::emitAxisAlignedQuad(
+    const Vec2 &localMin,
+    const Vec2 &quadSize,
+    const Vec2 &worldOrigin,
+    const Rectf &uv,
+    const Color &color)
+{
+	const float x0 = worldOrigin.x + localMin.x;
+	const float y0 = worldOrigin.y + localMin.y;
+	const float x1 = x0 + quadSize.x;
+	const float y1 = y0 + quadSize.y;
+
+	const float u0 = uv.x;
+	const float u1 = uv.x + uv.w;
+	const float vTop = uv.y;
+	const float vBot = uv.y + uv.h;
+
+	vertices_.push_back({ Vec2(x0, y0), Vec2(u0, vBot), color });
+	vertices_.push_back({ Vec2(x1, y0), Vec2(u1, vBot), color });
+	vertices_.push_back({ Vec2(x1, y1), Vec2(u1, vTop), color });
+	vertices_.push_back({ Vec2(x0, y1), Vec2(u0, vTop), color });
+
+	++stats_.emittedQuads;
+}
 
 void SpriteBatch::emitQuad(
     const Vec2 &localMin,
@@ -103,18 +171,10 @@ void SpriteBatch::emitQuad(
 	const float vTop = uv.y;
 	const float vBot = uv.y + uv.h;
 
-	const uint32 baseVertex = static_cast<uint32>(vertices_.size());
 	vertices_.push_back({ transformPt(x0, y0), Vec2(u0, vBot), color }); // bottom-left
 	vertices_.push_back({ transformPt(x1, y0), Vec2(u1, vBot), color }); // bottom-right
 	vertices_.push_back({ transformPt(x1, y1), Vec2(u1, vTop), color }); // top-right
 	vertices_.push_back({ transformPt(x0, y1), Vec2(u0, vTop), color }); // top-left
-
-	indices_.push_back(baseVertex + 0);
-	indices_.push_back(baseVertex + 1);
-	indices_.push_back(baseVertex + 2);
-	indices_.push_back(baseVertex + 2);
-	indices_.push_back(baseVertex + 3);
-	indices_.push_back(baseVertex + 0);
 
 	++stats_.emittedQuads;
 }
@@ -125,10 +185,6 @@ void SpriteBatch::emitSpriteQuads(const SpriteDrawItem &item)
 	const float heightScale = 1.0f + std::max(0.0f, item.zOffset) * item.heightScaleFactor;
 	const Vec2 totalSize(item.size.x * item.scale.x * heightScale, item.size.y * item.scale.y * heightScale);
 	const Vec2 worldOrigin(item.position.x, item.position.y + item.zOffset);
-
-	const float rad = item.rotationDeg * DEG_TO_RAD;
-	const float cosR = std::cos(rad);
-	const float sinR = std::sin(rad);
 
 	Rectf uv = item.uvRect;
 	if (item.flipX)
@@ -143,12 +199,23 @@ void SpriteBatch::emitSpriteQuads(const SpriteDrawItem &item)
 	}
 
 	const Vec2 localOrigin(-item.pivot.x * totalSize.x, -item.pivot.y * totalSize.y);
+	const bool axisAligned = (std::abs(item.rotationDeg) < 1e-4f);
 
 	if (!item.useNineSlice)
 	{
-		emitQuad(localOrigin, totalSize, Vec2(0.0f), cosR, sinR, worldOrigin, uv, item.tint);
+		if (axisAligned)
+			emitAxisAlignedQuad(localOrigin, totalSize, worldOrigin, uv, item.tint);
+		else
+		{
+			const float rad = item.rotationDeg * DEG_TO_RAD;
+			emitQuad(localOrigin, totalSize, Vec2(0.0f), std::cos(rad), std::sin(rad), worldOrigin, uv, item.tint);
+		}
 		return;
 	}
+
+	const float rad = item.rotationDeg * DEG_TO_RAD;
+	const float cosR = axisAligned ? 1.0f : std::cos(rad);
+	const float sinR = axisAligned ? 0.0f : std::sin(rad);
 
 	// Nine-slice stretching across 3 columns x 3 rows
 	const float texW = std::max(1.0f, item.texturePixelSize.x);

@@ -68,10 +68,15 @@ class SDFFont
 
 	const GlyphMetrics *getGlyph(uint32 codepoint);
 	float lineHeight() const { return lineHeight_; }
+	float ascent() const { return ascent_; }
+	float descent() const { return descent_; }
 	uint32 atlasSize() const { return atlasSize_; }
 	const std::vector<uint8> &atlasPixels() const { return atlasPixels_; }
 	const Texture2D &gpuTexture() const { return gpuTexture_; }
 	bool isLoaded() const;
+
+	/// Reads the next UTF-8 codepoint starting at `index` and advances `index`
+	static uint32 nextCodepoint(const std::string &utf8Text, size_t &index);
 
 	/// Decodes a UTF-8 string into Unicode codepoints
 	static std::vector<uint32> decodeUTF8(const std::string &utf8Text);
@@ -85,6 +90,8 @@ class SDFFont
 	std::vector<uint8> atlasPixels_;
 	uint32 atlasSize_ = 1024;
 	float lineHeight_ = 32.0f;
+	float ascent_ = 26.0f;
+	float descent_ = -6.0f;
 	bool dirty_ = false;
 	Texture2D gpuTexture_;
 };

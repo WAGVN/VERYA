@@ -37,6 +37,26 @@ class TextRenderer
 	/// Measures bounding box (width, height) of UTF-8 text in an SDFFont
 	static Vec2 measureText(SDFFont &font, const std::string &utf8Text, float fontSize);
 
+	/// Begins a batched SDF text pass
+	void beginSDFBatch();
+
+	/// Queues a UTF-8 / CJK string into the current SDF text batch
+	void submitSDFText(
+	    SDFFont &font,
+	    const std::string &utf8Text,
+	    const Vec2 &position,
+	    float fontSize,
+	    const Color &color,
+	    float maxWidth = 0.0f);
+
+	/// Flushes all queued SDF text strings in a single GPU draw call
+	void flushSDFBatch(
+	    nvrhi::IDevice *device,
+	    nvrhi::ICommandList *cmdList,
+	    nvrhi::IFramebuffer *targetFramebuffer,
+	    const Camera2D &camera,
+	    SDFFont &font);
+
 	/// Draws UTF-8 / CJK text using SDFFont directly onto targetFramebuffer
 	void drawSDFText(
 	    nvrhi::IDevice *device,
@@ -49,6 +69,9 @@ class TextRenderer
 	    float fontSize,
 	    const Color &color,
 	    float maxWidth = 0.0f);
+
+	/// Number of GPU draw calls issued by the most recent flushSDFBatch / drawSDFText
+	uint32 lastDrawCalls() const;
 
   private:
 	struct Impl;

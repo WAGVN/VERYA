@@ -5,10 +5,36 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <unordered_map>
 
 namespace verya {
 
 namespace {
+
+struct LightingBindingKey
+{
+	nvrhi::ITexture *albedo = nullptr;
+	nvrhi::ITexture *normal = nullptr;
+	nvrhi::ITexture *shadowMask = nullptr;
+	nvrhi::ITexture *lightmap = nullptr;
+
+	bool operator==(const LightingBindingKey &o) const
+	{
+		return albedo == o.albedo && normal == o.normal && shadowMask == o.shadowMask && lightmap == o.lightmap;
+	}
+};
+
+struct LightingBindingKeyHash
+{
+	size_t operator()(const LightingBindingKey &k) const noexcept
+	{
+		size_t h = std::hash<const void *>{}(k.albedo);
+		h ^= std::hash<const void *>{}(k.normal) * 0x9e3779b97f4a7c15ULL;
+		h ^= std::hash<const void *>{}(k.shadowMask) * 0xbf58476d1ce4e5b9ULL;
+		h ^= std::hash<const void *>{}(k.lightmap) * 0x94d049bb133111ebULL;
+		return h;
+	}
+};
 
 struct LightGpuEntry
 {
@@ -38,6 +64,7 @@ struct Lighting2DPass::Impl
 	nvrhi::SamplerHandle sampler;
 	nvrhi::IFramebuffer *cachedFb = nullptr;
 	nvrhi::GraphicsPipelineHandle pipeline;
+	std::unordered_map<LightingBindingKey, nvrhi::BindingSetHandle, LightingBindingKeyHash> bindingSets;
 };
 
 ///////////////////////////////////////////////////////////
@@ -88,7 +115,7 @@ bool Lighting2DPass::initialize(nvrhi::IDevice *device, nvrhi::ICommandList *cmd
 	    .addItem(nvrhi::BindingLayoutItem::Sampler(5));
 	impl_->bindingLayout = device->createBindingLayout(layoutDesc);
 
-	impl_->ubo = device->createBuffer(nvrhi::utils::CreateVolatileConstantBufferDesc(sizeof(LightingUBOData), "Lighting2D_UBO", 16));
+	impl_->ubo = device->createBuffer(nvrhi::utils::CreateVolatileConstantBufferDesc(sizeof(LightingUBOData), "Lighting2D_UBO", 64));
 
 	nvrhi::SamplerDesc sDesc;
 	sDesc.setAllFilters(true);
@@ -105,6 +132,7 @@ void Lighting2DPass::shutdown()
 {
 	if (!impl_)
 		return;
+	impl_->bindingSets.clear();
 	impl_->pipeline = nullptr;
 	impl_->cachedFb = nullptr;
 	impl_->sampler = nullptr;
@@ -186,14 +214,28 @@ void Lighting2DPass::render(
 		impl_->cachedFb = targetFramebuffer;
 	}
 
-	nvrhi::BindingSetDesc bsDesc;
-	bsDesc.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, impl_->ubo));
-	bsDesc.addItem(nvrhi::BindingSetItem::Texture_SRV(1, albedoTex));
-	bsDesc.addItem(nvrhi::BindingSetItem::Texture_SRV(2, normalTex));
-	bsDesc.addItem(nvrhi::BindingSetItem::Texture_SRV(3, shadowMaskTex ? shadowMaskTex : defaultWhiteTex_.handle()));
-	bsDesc.addItem(nvrhi::BindingSetItem::Texture_SRV(4, optionalLightmap ? optionalLightmap : defaultWhiteTex_.handle()));
-	bsDesc.addItem(nvrhi::BindingSetItem::Sampler(5, impl_->sampler));
-	nvrhi::BindingSetHandle bs = impl_->device->createBindingSet(bsDesc, impl_->bindingLayout);
+	nvrhi::ITexture *resolvedShadow = shadowMaskTex ? shadowMaskTex : defaultWhiteTex_.handle();
+	nvrhi::ITexture *resolvedLightmap = optionalLightmap ? optionalLightmap : defaultWhiteTex_.handle();
+	const LightingBindingKey bsKey{ albedoTex, normalTex, resolvedShadow, resolvedLightmap };
+	auto bsIt = impl_->bindingSets.find(bsKey);
+	nvrhi::IBindingSet *bs = nullptr;
+	if (bsIt != impl_->bindingSets.end())
+	{
+		bs = bsIt->second.Get();
+	}
+	else
+	{
+		nvrhi::BindingSetDesc bsDesc;
+		bsDesc.addItem(nvrhi::BindingSetItem::ConstantBuffer(0, impl_->ubo));
+		bsDesc.addItem(nvrhi::BindingSetItem::Texture_SRV(1, albedoTex));
+		bsDesc.addItem(nvrhi::BindingSetItem::Texture_SRV(2, normalTex));
+		bsDesc.addItem(nvrhi::BindingSetItem::Texture_SRV(3, resolvedShadow));
+		bsDesc.addItem(nvrhi::BindingSetItem::Texture_SRV(4, resolvedLightmap));
+		bsDesc.addItem(nvrhi::BindingSetItem::Sampler(5, impl_->sampler));
+		nvrhi::BindingSetHandle created = impl_->device->createBindingSet(bsDesc, impl_->bindingLayout);
+		impl_->bindingSets[bsKey] = created;
+		bs = created.Get();
+	}
 
 	const auto &fbInfo = targetFramebuffer->getFramebufferInfo();
 	nvrhi::GraphicsState state;

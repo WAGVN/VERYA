@@ -263,41 +263,348 @@ int ed_generatePng(lua_State *L)
 	const std::string pattern = luaL_optstring(L, 8, "solid");
 
 	std::vector<uint8> pixels(static_cast<size_t>(w) * h * 4, 0);
-	for (int y = 0; y < h; ++y)
+	auto setPx = [&](int px, int py, uint8 cr, uint8 cg, uint8 cb, uint8 ca) {
+		if (px < 0 || py < 0 || px >= w || py >= h)
+			return;
+		const size_t i = (static_cast<size_t>(py) * w + px) * 4;
+		pixels[i + 0] = cr;
+		pixels[i + 1] = cg;
+		pixels[i + 2] = cb;
+		pixels[i + 3] = ca;
+	};
+
+	if (pattern == "grass_tiles")
 	{
-		for (int x = 0; x < w; ++x)
+		// Rich lush 2-tile meadow grass tileset (left tile: grass blades, right tile: clover + wildflowers)
+		const int halfW = std::max(1, w / 2);
+		for (int y = 0; y < h; ++y)
 		{
-			const size_t idx = (static_cast<size_t>(y) * w + x) * 4;
-			uint8 pr = r, pg = g, pb = b, pa = a;
-			if (pattern == "circle")
+			for (int x = 0; x < w; ++x)
+			{
+				const int tileIdx = (x >= halfW) ? 1 : 0;
+				const int lx = x % halfW;
+				const uint32 hash = static_cast<uint32>((x * 73856093) ^ (y * 19349663));
+				const float patch = std::sin(static_cast<float>(x) * 0.14f) * std::cos(static_cast<float>(y) * 0.14f);
+				int pr = static_cast<int>(r) + static_cast<int>(patch * 10.0f) + static_cast<int>(hash % 9) - 4;
+				int pg = static_cast<int>(g) + static_cast<int>(patch * 14.0f) + static_cast<int>((hash >> 3) % 11) - 5;
+				int pb = static_cast<int>(b) + static_cast<int>(patch * 6.0f);
+				// Soft tile grass blade tufts
+				if ((hash % 47) == 0)
+				{
+					pr -= 14;
+					pg += 16;
+					pb -= 8;
+				}
+				else if (tileIdx == 1 && ((lx == 18 && y == 20) || (lx == 44 && y == 42) || (lx == 30 && y == 14)))
+				{
+					// Tiny warm meadow wildflowers on variant tile 2
+					pr = 242;
+					pg = 224;
+					pb = 115;
+				}
+				setPx(x, y, static_cast<uint8>(std::clamp(pr, 0, 255)), static_cast<uint8>(std::clamp(pg, 0, 255)), static_cast<uint8>(std::clamp(pb, 0, 255)), 255);
+			}
+		}
+	}
+	else if (pattern == "pine_tree")
+	{
+		// Stylized layered evergreen pine with bark trunk & 3 shaded foliage tiers + crisp outline
+		const float cx = w * 0.5f;
+		const int trunkTop = static_cast<int>(h * 0.72f);
+		const int trunkHalfW = std::max(3, w / 12);
+		for (int y = trunkTop; y < h - 2; ++y)
+		{
+			for (int x = static_cast<int>(cx) - trunkHalfW; x <= static_cast<int>(cx) + trunkHalfW; ++x)
+			{
+				const bool edge = (x == static_cast<int>(cx) - trunkHalfW || x == static_cast<int>(cx) + trunkHalfW || y == h - 3);
+				if (edge)
+					setPx(x, y, 42, 26, 16, 255);
+				else
+					setPx(x, y, (x < cx) ? 105 : 82, (x < cx) ? 68 : 50, (x < cx) ? 42 : 30, 255);
+			}
+		}
+		auto drawTier = [&](float topY, float botY, float halfSpan, int shadeShift) {
+			for (int y = static_cast<int>(topY); y <= static_cast<int>(botY); ++y)
+			{
+				const float t = (y - topY) / std::max(1.0f, botY - topY);
+				const float hw = std::max(1.0f, t * halfSpan);
+				for (int x = static_cast<int>(cx - hw); x <= static_cast<int>(cx + hw); ++x)
+				{
+					const float distEdge = hw - std::abs(x - cx);
+					if (distEdge < 1.2f || y == static_cast<int>(botY))
+						setPx(x, y, 18, 44, 24, 255);
+					else
+					{
+						const int highlight = (x < cx - hw * 0.15f) ? 18 : ((x > cx + hw * 0.2f) ? -14 : 0);
+						setPx(x, y, static_cast<uint8>(std::clamp(38 + shadeShift + highlight, 0, 255)),
+						      static_cast<uint8>(std::clamp(108 + shadeShift + highlight, 0, 255)),
+						      static_cast<uint8>(std::clamp(52 + shadeShift / 2 + highlight, 0, 255)), 255);
+					}
+				}
+			}
+		};
+		drawTier(h * 0.40f, h * 0.78f, w * 0.44f, -8);
+		drawTier(h * 0.22f, h * 0.56f, w * 0.36f, 6);
+		drawTier(h * 0.06f, h * 0.36f, w * 0.26f, 20);
+	}
+	else if (pattern == "survivor")
+	{
+		// Stylized Don't-Starve-inspired explorer character with head, eyes, scarf & wool coat
+		const float cx = w * 0.5f;
+		// Coat torso
+		for (int y = static_cast<int>(h * 0.45f); y < static_cast<int>(h * 0.84f); ++y)
+		{
+			const float hw = w * 0.24f + ((y - h * 0.45f) / (h * 0.39f)) * (w * 0.08f);
+			for (int x = static_cast<int>(cx - hw); x <= static_cast<int>(cx + hw); ++x)
+			{
+				const bool edge = (hw - std::abs(x - cx) < 1.3f || y == static_cast<int>(h * 0.84f) - 1);
+				if (edge)
+					setPx(x, y, 28, 22, 24, 255);
+				else if (y > static_cast<int>(h * 0.65f) && y < static_cast<int>(h * 0.70f))
+					setPx(x, y, 72, 46, 30, 255); // belt
+				else
+					setPx(x, y, (x < cx) ? 196 : 168, (x < cx) ? 74 : 58, (x < cx) ? 64 : 52, 255);
+			}
+		}
+		// Legs / boots
+		for (int y = static_cast<int>(h * 0.84f); y < h - 3; ++y)
+		{
+			for (int side : { -1, 1 })
+			{
+				const int bx = static_cast<int>(cx + side * w * 0.12f);
+				for (int x = bx - 3; x <= bx + 3; ++x)
+					setPx(x, y, 38, 32, 34, 255);
+			}
+		}
+		// Head + dark hair + eyes
+		const float headCy = h * 0.28f;
+		const float headR = w * 0.26f;
+		for (int y = static_cast<int>(headCy - headR - 3); y <= static_cast<int>(headCy + headR + 1); ++y)
+		{
+			for (int x = static_cast<int>(cx - headR - 2); x <= static_cast<int>(cx + headR + 2); ++x)
+			{
+				const float dx = x - cx;
+				const float dy = y - headCy;
+				const float d = std::sqrt(dx * dx + dy * dy);
+				if (d <= headR + 1.2f)
+				{
+					if (d > headR - 0.5f)
+						setPx(x, y, 28, 22, 24, 255);
+					else if (dy < -headR * 0.25f)
+						setPx(x, y, 44, 34, 38, 255); // tousled dark hair
+					else
+						setPx(x, y, 238, 212, 184, 255);
+				}
+			}
+		}
+		setPx(static_cast<int>(cx - headR * 0.35f), static_cast<int>(headCy + 2), 25, 22, 28, 255);
+		setPx(static_cast<int>(cx + headR * 0.35f), static_cast<int>(headCy + 2), 25, 22, 28, 255);
+	}
+	else if (pattern == "berry_bush")
+	{
+		const float cx = w * 0.5f;
+		const float cy = h * 0.55f;
+		const float rad = std::min(w, h) * 0.42f;
+		for (int y = 0; y < h; ++y)
+		{
+			for (int x = 0; x < w; ++x)
+			{
+				const float dx = (x - cx) / rad;
+				const float dy = (y - cy) / (rad * 0.85f);
+				const float bump = 0.08f * std::sin(std::atan2(dy, dx) * 6.0f);
+				const float d = std::sqrt(dx * dx + dy * dy);
+				if (d < 1.0f + bump)
+				{
+					if (d > 0.88f + bump)
+						setPx(x, y, 22, 54, 28, 255);
+					else
+					{
+						const int topLit = (dy < -0.15f) ? 24 : ((dy > 0.35f) ? -18 : 0);
+						setPx(x, y, static_cast<uint8>(std::clamp(44 + topLit, 0, 255)),
+						      static_cast<uint8>(std::clamp(132 + topLit, 0, 255)),
+						      static_cast<uint8>(std::clamp(56 + topLit, 0, 255)), 255);
+					}
+				}
+			}
+		}
+		const Vec2 berries[4] = {
+			{ 0.36f, 0.42f },
+			{ 0.60f, 0.38f },
+			{ 0.48f, 0.62f },
+			{ 0.68f, 0.58f }
+		};
+		for (const Vec2 &bp : berries)
+		{
+			const int bx = static_cast<int>(bp.x * w);
+			const int by = static_cast<int>(bp.y * h);
+			for (int dy = -3; dy <= 3; ++dy)
+			{
+				for (int dx = -3; dx <= 3; ++dx)
+				{
+					if (dx * dx + dy * dy <= 9)
+						setPx(bx + dx, by + dy, (dx < 0 && dy < 0) ? 248 : 206, (dx < 0 && dy < 0) ? 90 : 34, 58, 255);
+				}
+			}
+		}
+	}
+	else if (pattern == "boulder")
+	{
+		const float cx = w * 0.5f;
+		const float cy = h * 0.58f;
+		for (int y = 0; y < h; ++y)
+		{
+			for (int x = 0; x < w; ++x)
+			{
+				const float dx = (x - cx) / (w * 0.43f);
+				const float dy = (y - cy) / (h * 0.36f);
+				const float d = std::abs(dx) * 0.35f + std::sqrt(dx * dx + dy * dy) * 0.72f;
+				if (d < 1.0f)
+				{
+					if (d > 0.89f)
+						setPx(x, y, 44, 48, 56, 255);
+					else
+					{
+						const int shade = (dy < -0.25f) ? 34 : ((dy > 0.25f) ? -24 : 0);
+						setPx(x, y, static_cast<uint8>(std::clamp(132 + shade, 0, 255)),
+						      static_cast<uint8>(std::clamp(138 + shade, 0, 255)),
+						      static_cast<uint8>(std::clamp(148 + shade, 0, 255)), 255);
+					}
+				}
+			}
+		}
+	}
+	else if (pattern == "campfire")
+	{
+		const float cx = w * 0.5f;
+		const float cy = h * 0.64f;
+		// Stone ring + crossed logs
+		for (int s = 0; s < 8; ++s)
+		{
+			const float ang = static_cast<float>(s) * (TWO_PI / 8.0f);
+			const int sx = static_cast<int>(cx + std::cos(ang) * w * 0.34f);
+			const int sy = static_cast<int>(cy + std::sin(ang) * h * 0.20f);
+			for (int dy = -4; dy <= 4; ++dy)
+				for (int dx = -5; dx <= 5; ++dx)
+					if (dx * dx * 0.6f + dy * dy <= 14.0f)
+						setPx(sx + dx, sy + dy, 118, 122, 130, 255);
+		}
+		// Flame teardrop
+		for (int y = static_cast<int>(h * 0.14f); y < static_cast<int>(h * 0.72f); ++y)
+		{
+			const float t = (y - h * 0.14f) / (h * 0.58f);
+			const float hw = std::sin(t * PI) * (w * 0.24f);
+			for (int x = static_cast<int>(cx - hw); x <= static_cast<int>(cx + hw); ++x)
+			{
+				const float core = 1.0f - std::abs(x - cx) / std::max(1.0f, hw);
+				if (core > 0.55f && t > 0.45f)
+					setPx(x, y, 255, 244, 158, 255);
+				else if (core > 0.22f)
+					setPx(x, y, 252, 168, 42, 255);
+				else
+					setPx(x, y, 226, 78, 24, 255);
+			}
+		}
+	}
+	else if (pattern == "berry_item")
+	{
+		const float cx = w * 0.5f;
+		const float cy = h * 0.56f;
+		const float rad = std::min(w, h) * 0.34f;
+		for (int y = 0; y < h; ++y)
+		{
+			for (int x = 0; x < w; ++x)
+			{
+				const float d = std::hypot(x - cx, y - cy);
+				if (d <= rad + 1.0f)
+				{
+					if (d > rad - 0.6f)
+						setPx(x, y, 64, 16, 26, 255);
+					else if ((x - cx) < -rad * 0.2f && (y - cy) < -rad * 0.2f)
+						setPx(x, y, 252, 120, 136, 255);
+					else
+						setPx(x, y, 216, 38, 64, 255);
+				}
+			}
+		}
+		for (int dy = -2; dy <= 0; ++dy)
+			for (int dx = 0; dx <= 4; ++dx)
+				setPx(static_cast<int>(cx) + dx, static_cast<int>(cy - rad) + dy, 68, 178, 72, 255);
+	}
+	else if (pattern == "cloud_wisp")
+	{
+		for (int y = 0; y < h; ++y)
+		{
+			for (int x = 0; x < w; ++x)
 			{
 				const float dx = (x + 0.5f - w * 0.5f) / (w * 0.45f);
-				const float dy = (y + 0.5f - h * 0.5f) / (h * 0.45f);
-				if (dx * dx + dy * dy > 1.0f)
-					pa = 0;
+				const float dy = (y + 0.5f - h * 0.5f) / (h * 0.40f);
+				const float d2 = dx * dx + dy * dy;
+				const float falloff = std::clamp(1.0f - d2, 0.0f, 1.0f);
+				setPx(x, y, r, g, b, static_cast<uint8>(falloff * falloff * static_cast<float>(a)));
 			}
-			else if (pattern == "checker")
+		}
+	}
+	else if (pattern == "ui_card" || pattern == "ui_button")
+	{
+		const bool isBtn = (pattern == "ui_button");
+		for (int y = 0; y < h; ++y)
+		{
+			for (int x = 0; x < w; ++x)
 			{
-				if (((x / 8) + (y / 8)) % 2 == 1)
+				const bool cornerCut = ((x == 0 || x == w - 1) && (y == 0 || y == h - 1));
+				if (cornerCut)
+					continue;
+				const bool border = (x == 0 || y == 0 || x == w - 1 || y == h - 1 ||
+				                     ((x == 1 || x == w - 2) && (y == 1 || y == h - 2)));
+				if (border)
 				{
-					pr = static_cast<uint8>(r * 0.8f);
-					pg = static_cast<uint8>(g * 0.8f);
-					pb = static_cast<uint8>(b * 0.8f);
+					const bool topHilite = (y <= 1);
+					setPx(x, y, topHilite ? 96 : 64, topHilite ? 112 : 76, topHilite ? 138 : 96, 240);
+				}
+				else
+				{
+					const int grad = isBtn ? ((h / 2 - y) / 2) : 0;
+					setPx(x, y, static_cast<uint8>(std::clamp(static_cast<int>(r) + grad, 0, 255)),
+					      static_cast<uint8>(std::clamp(static_cast<int>(g) + grad, 0, 255)),
+					      static_cast<uint8>(std::clamp(static_cast<int>(b) + grad, 0, 255)), a);
 				}
 			}
-			else if (pattern == "frame")
+		}
+	}
+	else
+	{
+		for (int y = 0; y < h; ++y)
+		{
+			for (int x = 0; x < w; ++x)
 			{
-				if (x == 0 || y == 0 || x == w - 1 || y == h - 1)
+				uint8 pr = r, pg = g, pb = b, pa = a;
+				if (pattern == "circle")
 				{
-					pr = static_cast<uint8>(std::min(255, r + 40));
-					pg = static_cast<uint8>(std::min(255, g + 40));
-					pb = static_cast<uint8>(std::min(255, b + 40));
+					const float dx = (x + 0.5f - w * 0.5f) / (w * 0.45f);
+					const float dy = (y + 0.5f - h * 0.5f) / (h * 0.45f);
+					if (dx * dx + dy * dy > 1.0f)
+						pa = 0;
 				}
+				else if (pattern == "checker")
+				{
+					if (((x / 8) + (y / 8)) % 2 == 1)
+					{
+						pr = static_cast<uint8>(r * 0.8f);
+						pg = static_cast<uint8>(g * 0.8f);
+						pb = static_cast<uint8>(b * 0.8f);
+					}
+				}
+				else if (pattern == "frame")
+				{
+					if (x == 0 || y == 0 || x == w - 1 || y == h - 1)
+					{
+						pr = static_cast<uint8>(std::min(255, r + 40));
+						pg = static_cast<uint8>(std::min(255, g + 40));
+						pb = static_cast<uint8>(std::min(255, b + 40));
+					}
+				}
+				setPx(x, y, pr, pg, pb, pa);
 			}
-			pixels[idx + 0] = pr;
-			pixels[idx + 1] = pg;
-			pixels[idx + 2] = pb;
-			pixels[idx + 3] = pa;
 		}
 	}
 

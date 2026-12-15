@@ -131,6 +131,8 @@ struct SDFFont::Impl
 	uint32 cursorY = 2;
 	uint32 rowHeight = 0;
 	std::unordered_map<uint32, GlyphMetrics> glyphs;
+	nvrhi::CommandListHandle uploadCmd;
+	std::vector<uint8> rgbaScratch;
 };
 
 SDFFont::SDFFont()
@@ -192,6 +194,8 @@ bool SDFFont::loadFromMemory(const std::vector<uint8> &fontBytes, float pixelHei
 	int ascent = 0, descent = 0, lineGap = 0;
 	stbtt_GetFontVMetrics(&impl_->fontInfo, &ascent, &descent, &lineGap);
 	lineHeight_ = static_cast<float>(ascent - descent + lineGap) * impl_->scale;
+	ascent_ = static_cast<float>(ascent) * impl_->scale;
+	descent_ = static_cast<float>(descent) * impl_->scale;
 	dirty_ = true;
 
 	// Pre-populate ASCII printable range
@@ -206,9 +210,13 @@ bool SDFFont::ensureGlyphsForText(const std::string &utf8Text)
 {
 	if (!impl_->loaded)
 		return false;
-	const std::vector<uint32> cps = decodeUTF8(utf8Text);
-	for (uint32 cp : cps)
+	size_t i = 0;
+	const size_t len = utf8Text.size();
+	while (i < len)
+	{
+		const uint32 cp = nextCodepoint(utf8Text, i);
 		getGlyph(cp);
+	}
 	return true;
 }
 
@@ -285,21 +293,22 @@ bool SDFFont::syncGpuTexture(nvrhi::IDevice *device, nvrhi::ICommandList * /*cmd
 	if (!dirty_ && gpuTexture_.isValid())
 		return true;
 
-	std::vector<uint8> rgba(atlasPixels_.size() * 4);
+	impl_->rgbaScratch.resize(atlasPixels_.size() * 4);
 	for (size_t i = 0; i < atlasPixels_.size(); ++i)
 	{
 		const uint8 v = atlasPixels_[i];
-		rgba[i * 4 + 0] = v;
-		rgba[i * 4 + 1] = v;
-		rgba[i * 4 + 2] = v;
-		rgba[i * 4 + 3] = v;
+		impl_->rgbaScratch[i * 4 + 0] = v;
+		impl_->rgbaScratch[i * 4 + 1] = v;
+		impl_->rgbaScratch[i * 4 + 2] = v;
+		impl_->rgbaScratch[i * 4 + 3] = v;
 	}
 
-	nvrhi::CommandListHandle uploadCmd = device->createCommandList();
-	if (!uploadCmd)
+	if (!impl_->uploadCmd)
+		impl_->uploadCmd = device->createCommandList();
+	if (!impl_->uploadCmd)
 		return false;
 
-	if (!gpuTexture_.createFromRGBA8(device, uploadCmd, atlasSize_, atlasSize_, rgba.data(), TextureFilter::LINEAR, "SDFFontAtlas"))
+	if (!gpuTexture_.createFromRGBA8(device, impl_->uploadCmd, atlasSize_, atlasSize_, impl_->rgbaScratch.data(), TextureFilter::LINEAR, "SDFFontAtlas"))
 		return false;
 
 	dirty_ = false;
@@ -311,43 +320,51 @@ bool SDFFont::isLoaded() const
 	return impl_->loaded;
 }
 
+uint32 SDFFont::nextCodepoint(const std::string &utf8Text, size_t &i)
+{
+	const size_t len = utf8Text.size();
+	if (i >= len)
+		return 0;
+
+	const uint8 c = static_cast<uint8>(utf8Text[i]);
+	uint32 cp = 0;
+	if ((c & 0x80) == 0)
+	{
+		cp = c;
+		i += 1;
+	}
+	else if ((c & 0xE0) == 0xC0 && i + 1 < len)
+	{
+		cp = ((c & 0x1F) << 6) | (static_cast<uint8>(utf8Text[i + 1]) & 0x3F);
+		i += 2;
+	}
+	else if ((c & 0xF0) == 0xE0 && i + 2 < len)
+	{
+		cp = ((c & 0x0F) << 12) | ((static_cast<uint8>(utf8Text[i + 1]) & 0x3F) << 6) | (static_cast<uint8>(utf8Text[i + 2]) & 0x3F);
+		i += 3;
+	}
+	else if ((c & 0xF8) == 0xF0 && i + 3 < len)
+	{
+		cp = ((c & 0x07) << 18) | ((static_cast<uint8>(utf8Text[i + 1]) & 0x3F) << 12) |
+		    ((static_cast<uint8>(utf8Text[i + 2]) & 0x3F) << 6) | (static_cast<uint8>(utf8Text[i + 3]) & 0x3F);
+		i += 4;
+	}
+	else
+	{
+		cp = '?';
+		++i;
+	}
+	return cp;
+}
+
 std::vector<uint32> SDFFont::decodeUTF8(const std::string &utf8Text)
 {
 	std::vector<uint32> cps;
+	cps.reserve(utf8Text.size());
 	size_t i = 0;
 	const size_t len = utf8Text.size();
 	while (i < len)
-	{
-		const uint8 c = static_cast<uint8>(utf8Text[i]);
-		uint32 cp = 0;
-		if ((c & 0x80) == 0)
-		{
-			cp = c;
-			i += 1;
-		}
-		else if ((c & 0xE0) == 0xC0 && i + 1 < len)
-		{
-			cp = ((c & 0x1F) << 6) | (static_cast<uint8>(utf8Text[i + 1]) & 0x3F);
-			i += 2;
-		}
-		else if ((c & 0xF0) == 0xE0 && i + 2 < len)
-		{
-			cp = ((c & 0x0F) << 12) | ((static_cast<uint8>(utf8Text[i + 1]) & 0x3F) << 6) | (static_cast<uint8>(utf8Text[i + 2]) & 0x3F);
-			i += 3;
-		}
-		else if ((c & 0xF8) == 0xF0 && i + 3 < len)
-		{
-			cp = ((c & 0x07) << 18) | ((static_cast<uint8>(utf8Text[i + 1]) & 0x3F) << 12) |
-			    ((static_cast<uint8>(utf8Text[i + 2]) & 0x3F) << 6) | (static_cast<uint8>(utf8Text[i + 3]) & 0x3F);
-			i += 4;
-		}
-		else
-		{
-			cp = '?';
-			++i;
-		}
-		cps.push_back(cp);
-	}
+		cps.push_back(nextCodepoint(utf8Text, i));
 	return cps;
 }
 

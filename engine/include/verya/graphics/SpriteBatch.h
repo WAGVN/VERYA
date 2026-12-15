@@ -64,6 +64,7 @@ struct SpriteBatchStats
 	uint32 submittedSprites = 0;
 	uint32 emittedQuads = 0;
 	uint32 drawCalls = 0;
+	uint32 culledSprites = 0;
 };
 
 /// CPU-side stable sorter and vertex/index batcher for 2D quads and 9-slice sprites
@@ -75,6 +76,9 @@ class SpriteBatch
 	/// Queues a sprite draw item into the current batch list
 	void submit(const SpriteDrawItem &item);
 
+	/// Records how many sprites were frustum-culled prior to batching
+	void setCulledCount(uint32 culled) { culledSprites_ = culled; }
+
 	/// Stably sorts items by SortKey, builds vertices/indices (including 9-slice expansion), and merges consecutive draw calls
 	void buildBatches();
 
@@ -84,6 +88,19 @@ class SpriteBatch
 	const SpriteBatchStats &stats() const { return stats_; }
 
   private:
+	struct SortEntry
+	{
+		uint64 key = 0;
+		uint32 index = 0;
+	};
+
+	void emitAxisAlignedQuad(
+	    const Vec2 &localMin,
+	    const Vec2 &quadSize,
+	    const Vec2 &worldOrigin,
+	    const Rectf &uv,
+	    const Color &color);
+
 	void emitQuad(
 	    const Vec2 &centerOrOrigin,
 	    const Vec2 &quadSize,
@@ -97,8 +114,11 @@ class SpriteBatch
 	void emitSpriteQuads(const SpriteDrawItem &item);
 
 	std::vector<SpriteDrawItem> items_;
+	std::vector<SortEntry> sortEntries_;
 	std::vector<SpriteVertex> vertices_;
 	std::vector<uint32> indices_;
+	uint32 generatedQuadLutCount_ = 0;
+	uint32 culledSprites_ = 0;
 	std::vector<SpriteDrawBatch> batches_;
 	SpriteBatchStats stats_;
 };
