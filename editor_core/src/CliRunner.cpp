@@ -17,7 +17,10 @@ void CliRunner::printHelp()
 	          << "Commands:\n"
 	          << "  project new <dir> [--name <Title>]\n"
 	          << "  asset scan <projectDir>\n"
+	          << "  asset import <projectDir> <sourceFile> [--subdir <dir>]\n"
+	          << "  asset rename <projectDir> <oldVirtualPath> <newName>\n"
 	          << "  scene new <projectDir> <scenePath> [--name <SceneName>]\n"
+	          << "  scene rename <projectDir> <scenePath> --name <NewName>\n"
 	          << "  entity create <projectDir> <scenePath> --name <Name>\n"
 	          << "  component set <projectDir> <scenePath> --entity <Name> --type <Type> --json <Json>\n"
 	          << "  script <projectDirOrEmpty> <script.lua>\n"
@@ -69,11 +72,48 @@ int CliRunner::runArgs(const std::vector<std::string> &args)
 		return 0;
 	}
 
+	if (cmd == "asset" && args.size() >= 4 && args[1] == "import")
+	{
+		if (!session.openProject(args[2]))
+			return 1;
+		const std::string subdir = getFlag("--subdir", "");
+		const AssetImportResult r = session.importAsset(args[3], subdir);
+		if (!r.success)
+		{
+			VERYA_LOG_ERROR("CLI", r.errorMessage);
+			return 1;
+		}
+		return 0;
+	}
+
+	if (cmd == "asset" && args.size() >= 5 && args[1] == "rename")
+	{
+		if (!session.openProject(args[2]))
+			return 1;
+		const AssetRenameResult r = session.renameAsset(args[3], args[4]);
+		if (!r.success)
+		{
+			VERYA_LOG_ERROR("CLI", r.errorMessage);
+			return 1;
+		}
+		return 0;
+	}
+
 	if (cmd == "scene" && args.size() >= 4 && args[1] == "new")
 	{
 		if (!session.openProject(args[2]))
 			return 1;
 		session.newScene(getFlag("--name", "NewScene"));
+		return session.saveScene(args[3]) ? 0 : 1;
+	}
+
+	if (cmd == "scene" && args.size() >= 4 && args[1] == "rename")
+	{
+		if (!session.openProject(args[2]) || !session.loadScene(args[3]))
+			return 1;
+		const std::string newName = getFlag("--name");
+		if (newName.empty() || !session.renameScene(newName))
+			return 1;
 		return session.saveScene(args[3]) ? 0 : 1;
 	}
 

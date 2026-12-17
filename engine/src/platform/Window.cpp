@@ -82,6 +82,7 @@ void Window::destroy()
 	height_ = 0;
 	fbWidth_ = 0;
 	fbHeight_ = 0;
+	fullscreen_ = false;
 
 	--gGlfwRefCount;
 	if (gGlfwRefCount <= 0)
@@ -106,6 +107,12 @@ bool Window::shouldClose() const
 	return !window_ || glfwWindowShouldClose(window_) != 0;
 }
 
+void Window::setShouldClose(bool value)
+{
+	if (window_)
+		glfwSetWindowShouldClose(window_, value ? GLFW_TRUE : GLFW_FALSE);
+}
+
 void Window::requestClose()
 {
 	if (window_)
@@ -123,6 +130,47 @@ bool Window::consumeResizedFlag()
 	const bool wasResized = resized_;
 	resized_ = false;
 	return wasResized;
+}
+
+void Window::contentScale(float &x, float &y) const
+{
+	x = 1.0f;
+	y = 1.0f;
+	if (window_)
+		glfwGetWindowContentScale(window_, &x, &y);
+}
+
+void Window::setFullscreen(bool enabled)
+{
+	if (!window_ || fullscreen_ == enabled)
+		return;
+
+	if (enabled)
+	{
+		GLFWmonitor *monitor = glfwGetPrimaryMonitor();
+		const GLFWvidmode *mode = monitor ? glfwGetVideoMode(monitor) : nullptr;
+		if (!monitor || !mode)
+			return;
+
+		glfwGetWindowPos(window_, &windowedX_, &windowedY_);
+		glfwGetWindowSize(window_, &windowedW_, &windowedH_);
+		glfwSetWindowMonitor(window_, monitor, 0, 0, mode->width, mode->height, mode->refreshRate);
+		fullscreen_ = true;
+	}
+	else
+	{
+		glfwSetWindowMonitor(window_, nullptr, windowedX_, windowedY_, windowedW_, windowedH_, 0);
+		fullscreen_ = false;
+	}
+
+	glfwGetWindowSize(window_, &width_, &height_);
+	glfwGetFramebufferSize(window_, &fbWidth_, &fbHeight_);
+	resized_ = true;
+}
+
+void Window::toggleFullscreen()
+{
+	setFullscreen(!fullscreen_);
 }
 
 ///////////////////////////////////////////////////////////

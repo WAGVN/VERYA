@@ -31,10 +31,20 @@ class CommandBus
 	bool canRedo() const { return !redoStack_.empty(); }
 	size_t undoCount() const { return undoStack_.size(); }
 	size_t redoCount() const { return redoStack_.size(); }
+	uint64 revision() const { return currentRevision_; }
 
   private:
-	std::vector<std::unique_ptr<IEditorCommand>> undoStack_;
-	std::vector<std::unique_ptr<IEditorCommand>> redoStack_;
+	struct StackEntry
+	{
+		std::unique_ptr<IEditorCommand> cmd;
+		uint64 prevRevision = 0;
+		uint64 nextRevision = 0;
+	};
+
+	std::vector<StackEntry> undoStack_;
+	std::vector<StackEntry> redoStack_;
+	uint64 currentRevision_ = 0;
+	uint64 nextRevision_ = 1;
 };
 
 }

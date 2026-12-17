@@ -40,6 +40,7 @@ class Window
 
 	bool isOpen() const;
 	bool shouldClose() const;
+	void setShouldClose(bool value);
 	void requestClose();
 
 	void setTitle(const std::string &title);
@@ -48,6 +49,14 @@ class Window
 	int32 framebufferWidth() const { return fbWidth_; }
 	int32 framebufferHeight() const { return fbHeight_; }
 	bool isMinimized() const { return fbWidth_ == 0 || fbHeight_ == 0; }
+
+	/// Returns the window content scale (DPI scale) reported by the OS
+	void contentScale(float &x, float &y) const;
+
+	/// Switches between native fullscreen on the primary monitor and the previous windowed placement
+	void setFullscreen(bool enabled);
+	void toggleFullscreen();
+	bool isFullscreen() const { return fullscreen_; }
 
 	bool consumeResizedFlag();
 	GLFWwindow *nativeHandle() const { return window_; }
@@ -63,6 +72,11 @@ class Window
 	int32 height_ = 0;
 	int32 fbWidth_ = 0;
 	int32 fbHeight_ = 0;
+	int32 windowedX_ = 0;
+	int32 windowedY_ = 0;
+	int32 windowedW_ = 1440;
+	int32 windowedH_ = 900;
+	bool fullscreen_ = false;
 	bool resized_ = false;
 	std::function<void(int32, int32)> resizeCallback_;
 };

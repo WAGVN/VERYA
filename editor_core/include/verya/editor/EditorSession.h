@@ -28,6 +28,20 @@ enum class PlayState : uint8
 	PAUSED
 };
 
+struct AssetImportResult
+{
+	bool success = false;
+	std::string virtualPath;
+	std::string errorMessage;
+};
+
+struct AssetRenameResult
+{
+	bool success = false;
+	std::string newVirtualPath;
+	std::string errorMessage;
+};
+
 /// Core headless editor session driving all GUI, CLI, and Lua automation operations through CommandBus
 class EditorSession
 {
@@ -40,12 +54,24 @@ class EditorSession
 	/// Project operations
 	bool createProject(const std::string &projectDir, const std::string &projectName = "NewVeryaProject");
 	bool openProject(const std::string &projectDir);
+	void closeProject();
+	bool hasProject() const { return !projectDir_.empty(); }
 	size_t scanAssets();
+
+	/// Unsaved state tracking
+	bool hasUnsavedChanges() const;
+	void markSaved();
 
 	/// Scene operations
 	void newScene(const std::string &sceneName = "MainScene");
 	bool loadScene(const std::string &relativeOrFullPath);
 	bool saveScene(const std::string &relativeOrFullPath = "");
+	bool createSceneFile(const std::string &sceneName, const std::string &relativePath = "");
+	bool renameScene(const std::string &newSceneName);
+
+	/// Asset management (undoable via CommandBus)
+	AssetImportResult importAsset(const std::string &sourceFilePath, const std::string &targetSubdir = "");
+	AssetRenameResult renameAsset(const std::string &oldVirtualPath, const std::string &newNameOrPath);
 
 	/// Undoable/redoable entity & component commands
 	Entity createEntity(const std::string &name = "Entity", Entity parent = INVALID_ENTITY);
@@ -95,6 +121,9 @@ class EditorSession
 	const std::string &projectName() const { return projectName_; }
 	const std::string &currentScenePath() const { return currentScenePath_; }
 
+	/// Internal path update helper used by undoable RenameAssetCmd
+	void updateCurrentScenePathInternal(const std::string &newVirtualPath) { currentScenePath_ = newVirtualPath; }
+
 	void setSelectedEntity(Entity e) { selectedEntity_ = e; }
 	Entity selectedEntity() const { return selectedEntity_; }
 	DebugDrawFlags &debugDrawFlags() { return debugFlags_; }
@@ -123,6 +152,8 @@ class EditorSession
 
 	Entity selectedEntity_ = INVALID_ENTITY;
 	DebugDrawFlags debugFlags_;
+	uint64 savedRevision_ = 0;
+	bool manualDirty_ = false;
 };
 
 }

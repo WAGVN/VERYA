@@ -7,6 +7,9 @@
 #include <verya/graphics/Animation.h>
 #include <verya/graphics/ParallaxLayer.h>
 #include <verya/graphics/Shadow2D.h>
+#include <verya/platform/Paths.h>
+#include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 
@@ -400,6 +403,231 @@ class InstantiatePrefabCmd final : public IEditorCommand
 	std::string subtreeSnapshot_;
 };
 
+class RenameSceneCmd final : public IEditorCommand
+{
+  public:
+	RenameSceneCmd(Scene &scene, const std::string &newName)
+	    : scene_(scene), oldName_(scene.name()), newName_(newName)
+	{
+	}
+
+	bool execute() override
+	{
+		if (newName_.empty())
+			return false;
+		scene_.setName(newName_);
+		return true;
+	}
+
+	bool undo() override
+	{
+		scene_.setName(oldName_);
+		return true;
+	}
+
+	std::string description() const override { return "RenameScene(" + oldName_ + "->" + newName_ + ")"; }
+
+  private:
+	Scene &scene_;
+	std::string oldName_;
+	std::string newName_;
+};
+
+bool isSafeRelativeAssetPath(const std::string &norm)
+{
+	if (norm.empty() || norm.find(':') != std::string::npos || norm.find('\0') != std::string::npos)
+		return false;
+	size_t start = 0;
+	while (start < norm.size())
+	{
+		size_t slash = norm.find('/', start);
+		if (slash == std::string::npos)
+			slash = norm.size();
+		const size_t len = slash - start;
+		if (len == 2 && norm[start] == '.' && norm[start + 1] == '.')
+			return false;
+		start = slash + 1;
+	}
+	return true;
+}
+
+bool hasIllegalFilenameChars(const std::string &name)
+{
+	if (name.empty())
+		return true;
+	for (unsigned char c : name)
+	{
+		if (c < 32 || c == '<' || c == '>' || c == ':' || c == '"' || c == '|' || c == '?' || c == '*')
+			return true;
+	}
+	return false;
+}
+
+std::string defaultSubdirForAsset(const std::string &filePath)
+{
+	const AssetType type = AssetMeta::inferTypeFromExtension(filePath);
+	switch (type)
+	{
+		case AssetType::TEXTURE: return "assets/textures";
+		case AssetType::AUDIO: return "assets/audio";
+		case AssetType::SCRIPT: return "scripts";
+		case AssetType::SCENE: return "scenes";
+		case AssetType::PREFAB: return "prefabs";
+		case AssetType::TILEMAP: return "assets/tilemaps";
+		case AssetType::FONT: return "assets/fonts";
+		case AssetType::ATLAS: return "assets/animations";
+		default: break;
+	}
+	return "assets";
+}
+
+class ImportAssetCmd final : public IEditorCommand
+{
+  public:
+	ImportAssetCmd(EditorSession &session, std::string virtualPath, std::string fullDstPath, std::vector<uint8> payload)
+	    : session_(session), virtualPath_(std::move(virtualPath)), fullDstPath_(std::move(fullDstPath)), payload_(std::move(payload))
+	{
+	}
+
+	bool execute() override
+	{
+		std::error_code ec;
+		const std::filesystem::path dstPath = Paths::fromUtf8(fullDstPath_);
+		if (dstPath.has_parent_path())
+			std::filesystem::create_directories(dstPath.parent_path(), ec);
+
+		if (firstRun_ && std::filesystem::exists(dstPath, ec))
+			return false;
+
+		std::ofstream out(dstPath, std::ios::out | std::ios::binary | std::ios::trunc);
+		if (!out.is_open())
+			return false;
+		if (!payload_.empty())
+			out.write(reinterpret_cast<const char *>(payload_.data()), static_cast<std::streamsize>(payload_.size()));
+		out.close();
+
+		if (!metaSnapshot_.empty())
+		{
+			std::ofstream metaOut(dstPath.wstring() + L".meta", std::ios::out | std::ios::binary | std::ios::trunc);
+			if (metaOut.is_open())
+				metaOut.write(metaSnapshot_.data(), static_cast<std::streamsize>(metaSnapshot_.size()));
+		}
+
+		session_.scanAssets();
+		if (metaSnapshot_.empty())
+		{
+			std::ifstream metaIn(dstPath.wstring() + L".meta", std::ios::in | std::ios::binary);
+			if (metaIn.is_open())
+				metaSnapshot_.assign((std::istreambuf_iterator<char>(metaIn)), std::istreambuf_iterator<char>());
+		}
+		firstRun_ = false;
+		return true;
+	}
+
+	bool undo() override
+	{
+		std::error_code ec;
+		const std::filesystem::path dstPath = Paths::fromUtf8(fullDstPath_);
+		std::filesystem::remove(dstPath, ec);
+		std::filesystem::remove(std::filesystem::path(dstPath.wstring() + L".meta"), ec);
+		session_.scanAssets();
+		return true;
+	}
+
+	std::string description() const override { return "ImportAsset(" + virtualPath_ + ")"; }
+
+  private:
+	EditorSession &session_;
+	std::string virtualPath_;
+	std::string fullDstPath_;
+	std::vector<uint8> payload_;
+	std::string metaSnapshot_;
+	bool firstRun_ = true;
+};
+
+void updateProjectStartScene(const std::string &projectDir, const std::string &fromPath, const std::string &toPath)
+{
+	if (projectDir.empty())
+		return;
+	const std::filesystem::path projFile = Paths::fromUtf8(projectDir) / "project.vproj";
+	std::error_code ec;
+	if (!std::filesystem::is_regular_file(projFile, ec))
+		return;
+	try
+	{
+		nlohmann::json pj;
+		{
+			std::ifstream in(projFile, std::ios::in | std::ios::binary);
+			if (!in.is_open())
+				return;
+			in >> pj;
+		}
+		if (pj.value("startScene", std::string("")) == fromPath)
+		{
+			pj["startScene"] = toPath;
+			const std::string dump = pj.dump(2) + "\n";
+			std::ofstream out(projFile, std::ios::out | std::ios::binary | std::ios::trunc);
+			out.write(dump.data(), static_cast<std::streamsize>(dump.size()));
+		}
+	}
+	catch (...)
+	{
+	}
+}
+
+class RenameAssetCmd final : public IEditorCommand
+{
+  public:
+	RenameAssetCmd(EditorSession &session, std::string oldRel, std::string newRel, std::string oldFull, std::string newFull)
+	    : session_(session), oldRel_(std::move(oldRel)), newRel_(std::move(newRel)), oldFull_(std::move(oldFull)), newFull_(std::move(newFull))
+	{
+	}
+
+	bool execute() override
+	{
+		return movePair(oldFull_, newFull_, oldRel_, newRel_);
+	}
+
+	bool undo() override
+	{
+		return movePair(newFull_, oldFull_, newRel_, oldRel_);
+	}
+
+	std::string description() const override { return "RenameAsset(" + oldRel_ + "->" + newRel_ + ")"; }
+
+  private:
+	bool movePair(const std::string &srcFull, const std::string &dstFull, const std::string &srcRel, const std::string &dstRel)
+	{
+		std::error_code ec;
+		const std::filesystem::path srcPath = Paths::fromUtf8(srcFull);
+		const std::filesystem::path dstPath = Paths::fromUtf8(dstFull);
+		if (!std::filesystem::exists(srcPath, ec) || std::filesystem::exists(dstPath, ec))
+			return false;
+		if (dstPath.has_parent_path())
+			std::filesystem::create_directories(dstPath.parent_path(), ec);
+		std::filesystem::rename(srcPath, dstPath, ec);
+		if (ec)
+			return false;
+
+		const std::filesystem::path srcMeta(srcPath.wstring() + L".meta");
+		const std::filesystem::path dstMeta(dstPath.wstring() + L".meta");
+		if (std::filesystem::exists(srcMeta, ec))
+			std::filesystem::rename(srcMeta, dstMeta, ec);
+
+		if (session_.currentScenePath() == srcRel)
+			session_.updateCurrentScenePathInternal(dstRel);
+		updateProjectStartScene(session_.projectDir(), srcRel, dstRel);
+		session_.scanAssets();
+		return true;
+	}
+
+	EditorSession &session_;
+	std::string oldRel_;
+	std::string newRel_;
+	std::string oldFull_;
+	std::string newFull_;
+};
+
 }
 
 ///////////////////////////////////////////////////////////
@@ -426,13 +654,13 @@ EditorSession::~EditorSession()
 bool EditorSession::createProject(const std::string &projectDir, const std::string &projectName)
 {
 	std::error_code ec;
-	const std::filesystem::path root(projectDir);
+	const std::filesystem::path root = Paths::fromUtf8(projectDir);
 	std::filesystem::create_directories(root / "assets", ec);
 	std::filesystem::create_directories(root / "scenes", ec);
 	std::filesystem::create_directories(root / "prefabs", ec);
 	std::filesystem::create_directories(root / "scripts", ec);
 
-	projectDir_ = std::filesystem::absolute(root).string();
+	projectDir_ = Paths::toUtf8(std::filesystem::absolute(root, ec));
 	projectName_ = projectName.empty() ? "VeryaProject" : projectName;
 	currentScenePath_ = "scenes/main.vscene";
 
@@ -443,6 +671,7 @@ bool EditorSession::createProject(const std::string &projectDir, const std::stri
 	std::ofstream out(root / "project.vproj", std::ios::out | std::ios::binary);
 	const std::string dump = projJson.dump(2) + "\n";
 	out.write(dump.data(), static_cast<std::streamsize>(dump.size()));
+	out.close();
 
 	vfs_.clearMounts();
 	vfs_.mount(std::make_unique<DirectoryMount>(projectDir_));
@@ -457,6 +686,7 @@ bool EditorSession::createProject(const std::string &projectDir, const std::stri
     });
 	saveScene(currentScenePath_);
 	commandBus_.clear();
+	markSaved();
 	scanAssets();
 
 	ActionHistory::instance().record("Project", "Created project " + projectName_);
@@ -465,20 +695,24 @@ bool EditorSession::createProject(const std::string &projectDir, const std::stri
 
 bool EditorSession::openProject(const std::string &projectDir)
 {
-	const std::filesystem::path root(projectDir);
-	if (!std::filesystem::exists(root))
+	std::error_code ec;
+	const std::filesystem::path root = Paths::fromUtf8(projectDir);
+	if (!std::filesystem::exists(root, ec) || !std::filesystem::is_directory(root, ec))
 		return false;
 
-	projectDir_ = std::filesystem::absolute(root).string();
+	stop();
+	projectDir_ = Paths::toUtf8(std::filesystem::absolute(root, ec));
+	projectName_ = Paths::toUtf8(root.filename());
+	currentScenePath_ = "scenes/main.vscene";
 	const std::filesystem::path projFile = root / "project.vproj";
-	if (std::filesystem::exists(projFile))
+	if (std::filesystem::exists(projFile, ec))
 	{
 		try
 		{
-			std::ifstream in(projFile);
+			std::ifstream in(projFile, std::ios::in | std::ios::binary);
 			nlohmann::json pj;
 			in >> pj;
-			projectName_ = pj.value("name", root.filename().string());
+			projectName_ = pj.value("name", projectName_);
 			currentScenePath_ = pj.value("startScene", "scenes/main.vscene");
 		}
 		catch (...)
@@ -494,13 +728,42 @@ bool EditorSession::openProject(const std::string &projectDir)
 	commandBus_.clear();
 
 	const std::string fullScene = resolveProjectPath(currentScenePath_);
-	if (std::filesystem::exists(fullScene))
+	if (std::filesystem::exists(Paths::fromUtf8(fullScene), ec))
 		loadScene(currentScenePath_);
 	else
 		newScene("MainScene");
 
+	markSaved();
 	ActionHistory::instance().record("Project", "Opened project " + projectDir_);
 	return true;
+}
+
+void EditorSession::closeProject()
+{
+	stop();
+	scene_.clear();
+	commandBus_.clear();
+	vfs_.clearMounts();
+	assetDb_.clear();
+	projectDir_.clear();
+	projectName_ = "UntitledProject";
+	currentScenePath_ = "scenes/main.vscene";
+	selectedEntity_ = INVALID_ENTITY;
+	savedRevision_ = commandBus_.revision();
+	manualDirty_ = false;
+}
+
+bool EditorSession::hasUnsavedChanges() const
+{
+	if (projectDir_.empty())
+		return false;
+	return manualDirty_ || (commandBus_.revision() != savedRevision_);
+}
+
+void EditorSession::markSaved()
+{
+	savedRevision_ = commandBus_.revision();
+	manualDirty_ = false;
 }
 
 size_t EditorSession::scanAssets()
@@ -517,6 +780,8 @@ void EditorSession::newScene(const std::string &sceneName)
 	scene_.setName(sceneName);
 	commandBus_.clear();
 	selectedEntity_ = INVALID_ENTITY;
+	savedRevision_ = commandBus_.revision();
+	manualDirty_ = !projectDir_.empty();
 }
 
 bool EditorSession::loadScene(const std::string &relativeOrFullPath)
@@ -528,6 +793,7 @@ bool EditorSession::loadScene(const std::string &relativeOrFullPath)
 	currentScenePath_ = VFS::normalizePath(relativeOrFullPath);
 	commandBus_.clear();
 	selectedEntity_ = INVALID_ENTITY;
+	markSaved();
 	return true;
 }
 
@@ -538,9 +804,207 @@ bool EditorSession::saveScene(const std::string &relativeOrFullPath)
 	if (!SceneSerializer::saveToFile(scene_, fullPath))
 		return false;
 	currentScenePath_ = VFS::normalizePath(rel);
+	markSaved();
 	scanAssets();
 	ActionHistory::instance().record("Scene", "Saved " + currentScenePath_);
 	return true;
+}
+
+bool EditorSession::createSceneFile(const std::string &sceneName, const std::string &relativePath)
+{
+	if (projectDir_.empty())
+		return false;
+	std::string cleanName = sceneName.empty() ? "NewScene" : sceneName;
+	std::string rel = VFS::normalizePath(relativePath);
+	if (rel.empty())
+	{
+		std::string fileStem = cleanName;
+		std::replace(fileStem.begin(), fileStem.end(), ' ', '_');
+		rel = "scenes/" + fileStem + ".vscene";
+		std::error_code ec;
+		int idx = 1;
+		while (std::filesystem::exists(Paths::fromUtf8(resolveProjectPath(rel)), ec))
+			rel = "scenes/" + fileStem + "_" + std::to_string(idx++) + ".vscene";
+	}
+	if (!rel.ends_with(".vscene"))
+		rel += ".vscene";
+
+	newScene(cleanName);
+	const Entity cam = createEntity("MainCamera");
+	setComponent(cam, "Camera2D", nlohmann::json{
+	                                  { "primary", true },
+                                      { "zoom",    1.0f }
+    });
+	const bool ok = saveScene(rel);
+	if (ok)
+	{
+		commandBus_.clear();
+		markSaved();
+	}
+	return ok;
+}
+
+bool EditorSession::renameScene(const std::string &newSceneName)
+{
+	if (newSceneName.empty())
+		return false;
+	return commandBus_.execute(std::make_unique<RenameSceneCmd>(scene_, newSceneName));
+}
+
+AssetImportResult EditorSession::importAsset(const std::string &sourceFilePath, const std::string &targetSubdir)
+{
+	AssetImportResult res;
+	if (projectDir_.empty())
+	{
+		res.errorMessage = Localization::instance().get("asset.no_project");
+		VERYA_LOG_WARN("AssetImport", res.errorMessage);
+		return res;
+	}
+
+	std::error_code ec;
+	const std::filesystem::path srcPath = Paths::fromUtf8(sourceFilePath);
+	if (sourceFilePath.empty() || !std::filesystem::is_regular_file(srcPath, ec))
+	{
+		res.errorMessage = "Source file does not exist: " + sourceFilePath;
+		VERYA_LOG_WARN("AssetImport", res.errorMessage);
+		return res;
+	}
+
+	std::vector<uint8> payload;
+	{
+		std::ifstream in(srcPath, std::ios::in | std::ios::binary | std::ios::ate);
+		if (!in.is_open())
+		{
+			res.errorMessage = "Failed to open source file: " + sourceFilePath;
+			return res;
+		}
+		const std::streamsize sz = in.tellg();
+		in.seekg(0, std::ios::beg);
+		if (sz > 0)
+		{
+			payload.resize(static_cast<size_t>(sz));
+			in.read(reinterpret_cast<char *>(payload.data()), sz);
+		}
+	}
+
+	std::string subdir = VFS::normalizePath(targetSubdir);
+	if (subdir.empty())
+		subdir = defaultSubdirForAsset(sourceFilePath);
+	if (!isSafeRelativeAssetPath(subdir))
+	{
+		res.errorMessage = "Invalid target subdirectory: " + targetSubdir;
+		return res;
+	}
+
+	const std::string stem = Paths::toUtf8(srcPath.stem());
+	const std::string ext = Paths::toUtf8(srcPath.extension());
+	std::string candidateRel = subdir + "/" + stem + ext;
+	std::filesystem::path candidateFull = Paths::fromUtf8(resolveProjectPath(candidateRel));
+	int suffix = 1;
+	while (std::filesystem::exists(candidateFull, ec))
+	{
+		candidateRel = subdir + "/" + stem + "_" + std::to_string(suffix++) + ext;
+		candidateFull = Paths::fromUtf8(resolveProjectPath(candidateRel));
+	}
+
+	const std::string fullDstStr = Paths::toUtf8(candidateFull);
+	if (!commandBus_.execute(std::make_unique<ImportAssetCmd>(*this, candidateRel, fullDstStr, std::move(payload))))
+	{
+		res.errorMessage = "Failed to copy imported asset: " + candidateRel;
+		return res;
+	}
+
+	res.success = true;
+	res.virtualPath = VFS::normalizePath(candidateRel);
+	VERYA_LOG_INFO("AssetImport", "Imported asset: ", sourceFilePath, " -> ", res.virtualPath);
+	return res;
+}
+
+AssetRenameResult EditorSession::renameAsset(const std::string &oldVirtualPath, const std::string &newNameOrPath)
+{
+	AssetRenameResult res;
+	if (projectDir_.empty())
+	{
+		res.errorMessage = Localization::instance().get("asset.no_project");
+		return res;
+	}
+
+	const std::string oldNorm = VFS::normalizePath(oldVirtualPath);
+	if (!isSafeRelativeAssetPath(oldNorm))
+	{
+		res.errorMessage = "Invalid source asset path";
+		return res;
+	}
+
+	std::string requested = newNameOrPath;
+	while (!requested.empty() && (requested.front() == ' ' || requested.back() == ' '))
+	{
+		if (requested.front() == ' ')
+			requested.erase(requested.begin());
+		if (!requested.empty() && requested.back() == ' ')
+			requested.pop_back();
+	}
+	if (requested.empty())
+	{
+		res.errorMessage = "New name cannot be empty";
+		return res;
+	}
+
+	std::string targetRel;
+	if (requested.find('/') != std::string::npos || requested.find('\\') != std::string::npos)
+	{
+		targetRel = VFS::normalizePath(requested);
+	}
+	else
+	{
+		if (hasIllegalFilenameChars(requested))
+		{
+			res.errorMessage = "Filename contains illegal characters";
+			return res;
+		}
+		const std::filesystem::path oldFs = Paths::fromUtf8(oldNorm);
+		std::string fileName = requested;
+		if (Paths::fromUtf8(fileName).extension().empty() && !oldFs.extension().empty())
+			fileName += Paths::toUtf8(oldFs.extension());
+		const std::string parentStr = Paths::toUtf8(oldFs.parent_path());
+		targetRel = parentStr.empty() ? fileName : VFS::normalizePath(parentStr + "/" + fileName);
+	}
+
+	if (!isSafeRelativeAssetPath(targetRel))
+	{
+		res.errorMessage = "Target path is unsafe";
+		return res;
+	}
+	if (targetRel == oldNorm)
+	{
+		res.errorMessage = "Target name matches source";
+		return res;
+	}
+
+	const std::string oldFull = resolveProjectPath(oldNorm);
+	const std::string newFull = resolveProjectPath(targetRel);
+	std::error_code ec;
+	if (!std::filesystem::exists(Paths::fromUtf8(oldFull), ec))
+	{
+		res.errorMessage = "Source asset not found: " + oldNorm;
+		return res;
+	}
+	if (std::filesystem::exists(Paths::fromUtf8(newFull), ec))
+	{
+		res.errorMessage = "Target already exists: " + targetRel;
+		return res;
+	}
+
+	if (!commandBus_.execute(std::make_unique<RenameAssetCmd>(*this, oldNorm, targetRel, oldFull, newFull)))
+	{
+		res.errorMessage = "Failed to rename asset";
+		return res;
+	}
+
+	res.success = true;
+	res.newVirtualPath = targetRel;
+	VERYA_LOG_INFO("Asset", "Renamed asset: ", oldNorm, " -> ", targetRel);
+	return res;
 }
 
 Entity EditorSession::createEntity(const std::string &name, Entity parent)
@@ -715,10 +1179,10 @@ ExportResult EditorSession::exportGame(const std::string &outputDir, const std::
 
 std::string EditorSession::resolveProjectPath(const std::string &relativeOrFullPath) const
 {
-	const std::filesystem::path p(relativeOrFullPath);
+	const std::filesystem::path p = Paths::fromUtf8(relativeOrFullPath);
 	if (p.is_absolute() || projectDir_.empty())
 		return relativeOrFullPath;
-	return (std::filesystem::path(projectDir_) / p).lexically_normal().string();
+	return Paths::toUtf8((Paths::fromUtf8(projectDir_) / p).lexically_normal());
 }
 
 }

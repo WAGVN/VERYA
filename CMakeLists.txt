@@ -148,6 +148,9 @@ if(VERYA_BUILD_EDITOR)
 		"${CMAKE_CURRENT_SOURCE_DIR}/editor_core/include"
 	)
 	target_link_libraries(verya_editor_core PUBLIC verya_core)
+	if(WIN32)
+		target_link_libraries(verya_editor_core PUBLIC Ole32 Shell32 Uuid)
+	endif()
 
 	file(GLOB_RECURSE VERYA_EDITOR_SOURCES CONFIGURE_DEPENDS
 		"${CMAKE_CURRENT_SOURCE_DIR}/editor/*.h"

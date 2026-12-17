@@ -69,6 +69,62 @@ int ed_assetUuid(lua_State *L)
 	return 1;
 }
 
+int ed_assetImport(lua_State *L)
+{
+	auto *s = getSession(L);
+	const char *src = luaL_checkstring(L, 1);
+	const char *subdir = luaL_optstring(L, 2, "");
+	if (!s)
+	{
+		lua_pushboolean(L, 0);
+		lua_pushstring(L, "No editor session");
+		return 2;
+	}
+	const AssetImportResult r = s->importAsset(src, subdir);
+	lua_pushboolean(L, r.success ? 1 : 0);
+	lua_pushstring(L, r.success ? r.virtualPath.c_str() : r.errorMessage.c_str());
+	return 2;
+}
+
+int ed_assetRename(lua_State *L)
+{
+	auto *s = getSession(L);
+	const char *oldPath = luaL_checkstring(L, 1);
+	const char *newName = luaL_checkstring(L, 2);
+	if (!s)
+	{
+		lua_pushboolean(L, 0);
+		lua_pushstring(L, "No editor session");
+		return 2;
+	}
+	const AssetRenameResult r = s->renameAsset(oldPath, newName);
+	lua_pushboolean(L, r.success ? 1 : 0);
+	lua_pushstring(L, r.success ? r.newVirtualPath.c_str() : r.errorMessage.c_str());
+	return 2;
+}
+
+int ed_sceneRename(lua_State *L)
+{
+	auto *s = getSession(L);
+	const char *name = luaL_checkstring(L, 1);
+	lua_pushboolean(L, (s && s->renameScene(name)) ? 1 : 0);
+	return 1;
+}
+
+int ed_isDirty(lua_State *L)
+{
+	auto *s = getSession(L);
+	lua_pushboolean(L, (s && s->hasUnsavedChanges()) ? 1 : 0);
+	return 1;
+}
+
+int ed_projectClose(lua_State *L)
+{
+	if (auto *s = getSession(L))
+		s->closeProject();
+	return 0;
+}
+
 int ed_sceneNew(lua_State *L)
 {
 	auto *s = getSession(L);
@@ -768,12 +824,17 @@ bool EditorLuaRunner::executeString(EditorSession &session, const std::string &c
 	static const luaL_Reg editorFuncs[] = {
 		{ "projectNew",           ed_projectNew           },
 		{ "projectOpen",          ed_projectOpen          },
+		{ "projectClose",         ed_projectClose         },
 		{ "projectDir",           ed_projectDir           },
+		{ "isDirty",              ed_isDirty              },
 		{ "assetScan",            ed_assetScan            },
 		{ "assetUuid",            ed_assetUuid            },
+		{ "assetImport",          ed_assetImport          },
+		{ "assetRename",          ed_assetRename          },
 		{ "sceneNew",             ed_sceneNew             },
 		{ "sceneLoad",            ed_sceneLoad            },
 		{ "sceneSave",            ed_sceneSave            },
+		{ "sceneRename",          ed_sceneRename          },
 		{ "entityCreate",         ed_entityCreate         },
 		{ "entityDelete",         ed_entityDelete         },
 		{ "entityFind",           ed_entityFind           },
