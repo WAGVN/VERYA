@@ -89,25 +89,23 @@ jobs:
           $icd | ConvertTo-Json -Depth 5 | Set-Content $icdPath -Encoding ascii
 
           # The loader must be reachable from the test executable and from exported games that
-          # the tests launch from temp directories, hence PATH. VK_DRIVER_FILES pins the driver
-          # list to lavapipe only, so the stack behaves identically on every runner.
+          # the tests launch from temp directories, hence PATH.
           $env:PATH = "$vk;$env:PATH"
-          $env:VK_DRIVER_FILES = $icdPath
+
+          # Register lavapipe the way a driver installer does. GitHub-hosted Windows runners run
+          # elevated, and the Vulkan loader deliberately ignores VK_DRIVER_FILES / VK_ICD_FILENAMES
+          # in elevated processes ("Loader is running with elevated permissions. Environment
+          # variable ... will be ignored"), so the registry entry is what actually selects the driver.
+          $regPath = 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers'
+          New-Item -Path $regPath -Force | Out-Null
+          New-ItemProperty -Path $regPath -Name $icdPath -Value 0 -PropertyType DWord -Force | Out-Null
+          # Still exported for non-elevated consumers; harmless when ignored.
+          "VK_DRIVER_FILES=$icdPath" | Out-File -FilePath $env:GITHUB_ENV -Append
+          $vk | Out-File -FilePath $env:GITHUB_PATH -Append
 
           # Sanity check: fail the job early and visibly if the software Vulkan stack is broken.
-          # The loader diagnostics and the file listing end up in the log for diagnosis.
-          Get-ChildItem $vk | ForEach-Object { "{0,12}  {1}" -f $_.Length, $_.Name }
-          foreach ($dll in 'vulkan-1.dll', 'vulkan_lvp.dll') {
-            $bytes = [IO.File]::ReadAllBytes((Join-Path $vk $dll))
-            $peOff = [BitConverter]::ToInt32($bytes, 0x3C)
-            "{0}: PE machine 0x{1:X4} (0x8664 = x64)" -f $dll, [BitConverter]::ToUInt16($bytes, $peOff + 4)
-          }
-          $env:VK_LOADER_DEBUG = 'driver,warn,error'
           & (Join-Path $vk 'vulkaninfo.exe') --summary
           if ($LASTEXITCODE -ne 0) { throw "vulkaninfo failed: software Vulkan stack is not usable" }
-
-          $vk | Out-File -FilePath $env:GITHUB_PATH -Append
-          "VK_DRIVER_FILES=$icdPath" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Run CTest (${{ matrix.config }})
         # VERYA_REQUIRE_GPU=1 turns a silent "no GPU -> skip" into a failure, so the GPU tests
