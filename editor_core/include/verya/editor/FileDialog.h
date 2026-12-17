@@ -71,6 +71,9 @@ class FileDialog
 
 	/// Installs/clears a test override callback used instead of OS modal UI
 	static void setTestOverride(FileDialogOverrideFn fn);
+
+	/// Non-blocking verification that native COM STA file dialog instantiation succeeds (even if caller thread is MTA)
+	static bool verifyNativeComReady();
 };
 
 }

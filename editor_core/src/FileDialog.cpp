@@ -2,6 +2,7 @@
 #include <verya/core/Log.h>
 #include <verya/platform/Paths.h>
 #include <filesystem>
+#include <thread>
 
 #ifdef _WIN32
 	#ifndef WIN32_LEAN_AND_MEAN
@@ -42,7 +43,12 @@ struct ComInitGuard
 
 	bool ok() const
 	{
-		return SUCCEEDED(hr) || hr == RPC_E_CHANGED_MODE;
+		return SUCCEEDED(hr);
+	}
+
+	bool changedMode() const
+	{
+		return hr == RPC_E_CHANGED_MODE;
 	}
 };
 
@@ -103,7 +109,7 @@ std::string wideToUtf8(const wchar_t *wstr)
 	return out;
 }
 
-FileDialogResult runWin32Dialog(
+FileDialogResult runWin32DialogOnStaThread(
     FileDialogKind kind,
     const std::string &title,
     const std::vector<FileFilter> &filters,
@@ -116,14 +122,14 @@ FileDialogResult runWin32Dialog(
 	ComInitGuard com;
 	if (!com.ok())
 	{
-		VERYA_LOG_WARN("FileDialog", "COM initialization failed cleanly (HRESULT=", static_cast<long>(com.hr), ")");
+		VERYA_LOG_WARN("FileDialog", "COM STA initialization failed (HRESULT=", static_cast<long>(com.hr), ")");
 		return result;
 	}
 
 	ScopedComPtr<IFileDialog> dialog;
 	const CLSID clsid = (kind == FileDialogKind::SAVE_FILE) ? CLSID_FileSaveDialog : CLSID_FileOpenDialog;
 	const IID iid = (kind == FileDialogKind::SAVE_FILE) ? IID_IFileSaveDialog : IID_IFileOpenDialog;
-	HRESULT hr = CoCreateInstance(clsid, nullptr, CLSCTX_ALL, iid, reinterpret_cast<void **>(dialog.put()));
+	HRESULT hr = CoCreateInstance(clsid, nullptr, CLSCTX_INPROC_SERVER, iid, reinterpret_cast<void **>(dialog.put()));
 	if (FAILED(hr) || !dialog)
 	{
 		VERYA_LOG_WARN("FileDialog", "CoCreateInstance failed for system file dialog");
@@ -222,6 +228,67 @@ FileDialogResult runWin32Dialog(
 	}
 
 	return result;
+}
+
+FileDialogResult runWin32Dialog(
+    FileDialogKind kind,
+    const std::string &title,
+    const std::vector<FileFilter> &filters,
+    const std::string &defaultName,
+    const std::string &initialDir,
+    void *ownerNativeWindow)
+{
+	ComInitGuard probe;
+	if (probe.changedMode())
+	{
+		// Current thread is MTA (IFileDialog requires STA); offload safely to a dedicated STA thread
+		FileDialogResult workerResult;
+		std::thread staWorker([&]() {
+			workerResult = runWin32DialogOnStaThread(kind, title, filters, defaultName, initialDir, nullptr);
+		});
+		staWorker.join();
+		return workerResult;
+	}
+	if (!probe.ok())
+	{
+		VERYA_LOG_WARN("FileDialog", "COM initialization failed (HRESULT=", static_cast<long>(probe.hr), ")");
+		return {};
+	}
+	return runWin32DialogOnStaThread(kind, title, filters, defaultName, initialDir, ownerNativeWindow);
+}
+
+bool verifyWin32ComSta()
+{
+	ComInitGuard com;
+	if (com.changedMode())
+	{
+		bool ok = false;
+		std::thread staWorker([&]() {
+			ComInitGuard workerCom;
+			if (!workerCom.ok())
+				return;
+			ScopedComPtr<IFileDialog> dialog;
+			const HRESULT hr = CoCreateInstance(
+			    CLSID_FileOpenDialog,
+			    nullptr,
+			    CLSCTX_INPROC_SERVER,
+			    IID_IFileOpenDialog,
+			    reinterpret_cast<void **>(dialog.put()));
+			ok = SUCCEEDED(hr) && static_cast<bool>(dialog);
+		});
+		staWorker.join();
+		return ok;
+	}
+	if (!com.ok())
+		return false;
+	ScopedComPtr<IFileDialog> dialog;
+	const HRESULT hr = CoCreateInstance(
+	    CLSID_FileOpenDialog,
+	    nullptr,
+	    CLSCTX_INPROC_SERVER,
+	    IID_IFileOpenDialog,
+	    reinterpret_cast<void **>(dialog.put()));
+	return SUCCEEDED(hr) && static_cast<bool>(dialog);
 }
 
 #endif // _WIN32
@@ -336,6 +403,15 @@ bool FileDialog::isHeadlessMode()
 void FileDialog::setTestOverride(FileDialogOverrideFn fn)
 {
 	gDialogOverride = std::move(fn);
+}
+
+bool FileDialog::verifyNativeComReady()
+{
+#ifdef _WIN32
+	return verifyWin32ComSta();
+#else
+	return true;
+#endif
 }
 
 }

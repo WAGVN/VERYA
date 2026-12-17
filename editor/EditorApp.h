@@ -51,6 +51,19 @@ class EditorApp
 		EXIT_APP
 	};
 
+	enum class DeferredDialogRequest : uint8
+	{
+		NONE = 0,
+		OPEN_PROJECT,
+		OPEN_SCENE,
+		SAVE_SCENE_AS,
+		IMPORT_ASSET,
+		BROWSE_NEW_PROJECT_DIR,
+		BROWSE_EXPORT_DIR,
+		BROWSE_SETTINGS_PROJECT_DIR,
+		BROWSE_SETTINGS_EXPORT_DIR
+	};
+
 	struct CachedTilemap
 	{
 		std::string resolvedPath;
@@ -76,6 +89,7 @@ class EditorApp
 	void promptOpenProjectDialog();
 	void promptOpenSceneDialog();
 	void promptImportAssetDialog();
+	void processDeferredFileDialog();
 	void syncExportBufferFromSettings();
 
 	void drawProjectManager();
@@ -163,6 +177,7 @@ class EditorApp
 	bool showUnsavedModal_ = false;
 	PendingAction pendingAction_ = PendingAction::NONE;
 	std::string pendingActionPath_;
+	DeferredDialogRequest pendingDialog_ = DeferredDialogRequest::NONE;
 
 	bool showNewSceneModal_ = false;
 	char newSceneNameBuf_[128] = "Level1";

@@ -68,6 +68,7 @@ int EditorApp::run(int argc, char **argv)
 	bool noVsync = false;
 	bool startFullscreen = false;
 	bool forceOpenSettings = false;
+	bool forceOpenNewProject = false;
 	bool hasLangArg = false;
 	bool hasScaleArg = false;
 	std::string langArg;
@@ -106,6 +107,10 @@ int EditorApp::run(int argc, char **argv)
 		else if (arg == "--open-settings")
 		{
 			forceOpenSettings = true;
+		}
+		else if (arg == "--open-new-project")
+		{
+			forceOpenNewProject = true;
 		}
 		else if (arg == "--ui-scale" && i + 1 < argc)
 		{
@@ -160,6 +165,11 @@ int EditorApp::run(int argc, char **argv)
 
 	if (forceOpenSettings)
 		showSettingsModal_ = true;
+	if (forceOpenNewProject)
+	{
+		showNewProjectModal_ = true;
+		newProjError_.clear();
+	}
 
 	WindowDesc winDesc;
 	winDesc.title = Localization::instance().get("editor.title");
@@ -234,6 +244,7 @@ int EditorApp::run(int argc, char **argv)
 		while (!window_.shouldClose())
 		{
 			window_.pollEvents();
+			processDeferredFileDialog();
 			const float dt = clock_.tick();
 			frameTimeHistory_[frameHistoryIdx_] = dt * 1000.0f;
 			frameHistoryIdx_ = (frameHistoryIdx_ + 1) % frameTimeHistory_.size();
@@ -849,46 +860,12 @@ void EditorApp::executePendingAction(PendingAction action, const std::string &ta
 
 void EditorApp::promptOpenProjectDialog()
 {
-	auto &loc = Localization::instance();
-	const FileDialogResult res = FileDialog::selectFolder(loc.get("action.open_project"), settings_.data().defaultProjectDir, nativeWindowHandle());
-	if (!res.accepted || res.path.empty())
-		return;
-
-	if (!EditorSettings::isProjectValid(res.path))
-	{
-		launcherError_ = loc.get("launcher.err_open_failed");
-		VERYA_LOG_WARN("Editor", "Selected directory does not contain project.vproj: ", res.path);
-		return;
-	}
-	enterWorkspaceWithProject(res.path);
+	pendingDialog_ = DeferredDialogRequest::OPEN_PROJECT;
 }
 
 void EditorApp::promptOpenSceneDialog()
 {
-	auto &loc = Localization::instance();
-	const bool zh = (loc.language() == Language::ZH_CN);
-	const std::string initDir = session_.hasProject() ? session_.resolveProjectPath("scenes") : settings_.data().defaultProjectDir;
-	const FileDialogResult res = FileDialog::openFile(loc.get("action.open_scene"), FileDialog::sceneFilters(zh), initDir, nativeWindowHandle());
-	if (!res.accepted || res.path.empty())
-		return;
-
-	std::string target = res.path;
-	if (session_.hasProject())
-	{
-		std::error_code ec;
-		const std::filesystem::path rel = std::filesystem::relative(Paths::fromUtf8(res.path), Paths::fromUtf8(session_.projectDir()), ec);
-		if (!ec && !rel.empty())
-		{
-			const std::string relStr = VFS::normalizePath(Paths::toUtf8(rel));
-			if (relStr.rfind("..", 0) != 0)
-				target = relStr;
-		}
-	}
-	if (session_.loadScene(target))
-	{
-		hasPersistedDirtyState_ = false;
-		updateWindowTitle();
-	}
+	pendingDialog_ = DeferredDialogRequest::OPEN_SCENE;
 }
 
 void EditorApp::promptImportAssetDialog()
@@ -900,24 +877,145 @@ void EditorApp::promptImportAssetDialog()
 		assetFeedbackIsError_ = true;
 		return;
 	}
+	pendingDialog_ = DeferredDialogRequest::IMPORT_ASSET;
+}
 
-	const bool zh = (loc.language() == Language::ZH_CN);
-	const FileDialogResult res = FileDialog::openFile(loc.get("asset.import"), FileDialog::assetImportFilters(zh), session_.projectDir(), nativeWindowHandle());
-	if (!res.accepted || res.path.empty())
+void EditorApp::processDeferredFileDialog()
+{
+	if (pendingDialog_ == DeferredDialogRequest::NONE)
 		return;
 
-	const AssetImportResult imp = session_.importAsset(res.path);
-	if (imp.success)
+	const DeferredDialogRequest req = pendingDialog_;
+	pendingDialog_ = DeferredDialogRequest::NONE;
+
+	auto &loc = Localization::instance();
+	const bool zh = (loc.language() == Language::ZH_CN);
+	rhi_.waitIdle();
+
+	switch (req)
 	{
-		assetFeedbackMsg_ = loc.get("asset.import_success") + imp.virtualPath;
-		assetFeedbackIsError_ = false;
-		selectedAssetPath_ = imp.virtualPath;
+		case DeferredDialogRequest::OPEN_PROJECT:
+		{
+			const FileDialogResult res = FileDialog::selectFolder(loc.get("action.open_project"), settings_.data().defaultProjectDir, nativeWindowHandle());
+			if (res.accepted && !res.path.empty())
+			{
+				if (!EditorSettings::isProjectValid(res.path))
+				{
+					launcherError_ = loc.get("launcher.err_open_failed");
+					VERYA_LOG_WARN("Editor", "Selected directory does not contain project.vproj: ", res.path);
+				}
+				else
+				{
+					enterWorkspaceWithProject(res.path);
+				}
+			}
+			break;
+		}
+		case DeferredDialogRequest::OPEN_SCENE:
+		{
+			const std::string initDir = session_.hasProject() ? session_.resolveProjectPath("scenes") : settings_.data().defaultProjectDir;
+			const FileDialogResult res = FileDialog::openFile(loc.get("action.open_scene"), FileDialog::sceneFilters(zh), initDir, nativeWindowHandle());
+			if (res.accepted && !res.path.empty())
+			{
+				std::string target = res.path;
+				if (session_.hasProject())
+				{
+					std::error_code ec;
+					const std::filesystem::path rel = std::filesystem::relative(Paths::fromUtf8(res.path), Paths::fromUtf8(session_.projectDir()), ec);
+					if (!ec && !rel.empty())
+					{
+						const std::string relStr = VFS::normalizePath(Paths::toUtf8(rel));
+						if (relStr.rfind("..", 0) != 0)
+							target = relStr;
+					}
+				}
+				if (session_.loadScene(target))
+				{
+					hasPersistedDirtyState_ = false;
+					updateWindowTitle();
+				}
+			}
+			break;
+		}
+		case DeferredDialogRequest::SAVE_SCENE_AS:
+		{
+			if (session_.hasProject())
+			{
+				const FileDialogResult res = FileDialog::saveFile(loc.get("action.save_scene_as"), FileDialog::sceneFilters(zh), "scene.vscene", session_.resolveProjectPath("scenes"), nativeWindowHandle());
+				if (res.accepted && !res.path.empty())
+				{
+					if (session_.saveScene(res.path))
+						updateWindowTitle();
+				}
+			}
+			break;
+		}
+		case DeferredDialogRequest::IMPORT_ASSET:
+		{
+			if (session_.hasProject())
+			{
+				const FileDialogResult res = FileDialog::openFile(loc.get("asset.import"), FileDialog::assetImportFilters(zh), session_.projectDir(), nativeWindowHandle());
+				if (res.accepted && !res.path.empty())
+				{
+					const AssetImportResult imp = session_.importAsset(res.path);
+					if (imp.success)
+					{
+						assetFeedbackMsg_ = loc.get("asset.import_success") + imp.virtualPath;
+						assetFeedbackIsError_ = false;
+						selectedAssetPath_ = imp.virtualPath;
+					}
+					else
+					{
+						assetFeedbackMsg_ = imp.errorMessage;
+						assetFeedbackIsError_ = true;
+					}
+				}
+			}
+			break;
+		}
+		case DeferredDialogRequest::BROWSE_NEW_PROJECT_DIR:
+		{
+			const FileDialogResult f = FileDialog::selectFolder(loc.get("launcher.project_location"), newProjDirBuf_, nativeWindowHandle());
+			if (f.accepted && !f.path.empty())
+				copyToBuffer(newProjDirBuf_, sizeof(newProjDirBuf_), f.path);
+			break;
+		}
+		case DeferredDialogRequest::BROWSE_EXPORT_DIR:
+		{
+			const FileDialogResult f = FileDialog::selectFolder(loc.get("export.output_dir"), exportDirBuf_, nativeWindowHandle());
+			if (f.accepted && !f.path.empty())
+				copyToBuffer(exportDirBuf_, sizeof(exportDirBuf_), f.path);
+			break;
+		}
+		case DeferredDialogRequest::BROWSE_SETTINGS_PROJECT_DIR:
+		{
+			const FileDialogResult f = FileDialog::selectFolder(loc.get("settings.default_project_dir"), settingsDefaultProjBuf_, nativeWindowHandle());
+			if (f.accepted && !f.path.empty())
+			{
+				copyToBuffer(settingsDefaultProjBuf_, sizeof(settingsDefaultProjBuf_), f.path);
+				settings_.data().defaultProjectDir = f.path;
+				settings_.save();
+			}
+			break;
+		}
+		case DeferredDialogRequest::BROWSE_SETTINGS_EXPORT_DIR:
+		{
+			const FileDialogResult f = FileDialog::selectFolder(loc.get("settings.default_export_dir"), settingsDefaultExportBuf_, nativeWindowHandle());
+			if (f.accepted && !f.path.empty())
+			{
+				copyToBuffer(settingsDefaultExportBuf_, sizeof(settingsDefaultExportBuf_), f.path);
+				settings_.data().defaultExportDir = f.path;
+				syncExportBufferFromSettings();
+				settings_.save();
+			}
+			break;
+		}
+		case DeferredDialogRequest::NONE:
+			break;
 	}
-	else
-	{
-		assetFeedbackMsg_ = imp.errorMessage;
-		assetFeedbackIsError_ = true;
-	}
+
+	// Reset clock delta after modal pause
+	(void)clock_.tick();
 }
 
 void EditorApp::syncExportBufferFromSettings()
@@ -1177,15 +1275,7 @@ void EditorApp::drawMenuBar()
 					updateWindowTitle();
 			}
 			if (ImGui::MenuItem(loc.get("action.save_scene_as").c_str(), nullptr, false, session_.hasProject()))
-			{
-				const bool zh = (loc.language() == Language::ZH_CN);
-				const FileDialogResult res = FileDialog::saveFile(loc.get("action.save_scene_as"), FileDialog::sceneFilters(zh), "scene.vscene", session_.resolveProjectPath("scenes"), nativeWindowHandle());
-				if (res.accepted && !res.path.empty())
-				{
-					if (session_.saveScene(res.path))
-						updateWindowTitle();
-				}
-			}
+				pendingDialog_ = DeferredDialogRequest::SAVE_SCENE_AS;
 			if (ImGui::MenuItem(loc.get("action.rename_scene").c_str()))
 			{
 				copyToBuffer(renameSceneNameBuf_, sizeof(renameSceneNameBuf_), session_.scene().name());
@@ -2026,10 +2116,11 @@ void EditorApp::drawNewProjectModal()
 		ImGui::OpenPopup(modalTitle.c_str());
 
 	const ImGuiViewport *vp = ImGui::GetMainViewport();
+	const float modalW = std::min(vp->WorkSize.x * 0.86f, 540.0f * appliedUiScale_);
 	ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-	ImGui::SetNextWindowSize(ImVec2(540.0f * appliedUiScale_, 0.0f), ImGuiCond_Appearing);
+	ImGui::SetNextWindowSizeConstraints(ImVec2(modalW, 0.0f), ImVec2(modalW, vp->WorkSize.y * 0.85f));
 
-	if (ImGui::BeginPopupModal(modalTitle.c_str(), &showNewProjectModal_, ImGuiWindowFlags_AlwaysAutoResize))
+	if (ImGui::BeginPopupModal(modalTitle.c_str(), &showNewProjectModal_, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings))
 	{
 		if (ImGui::IsKeyPressed(ImGuiKey_Escape, false))
 		{
@@ -2037,20 +2128,18 @@ void EditorApp::drawNewProjectModal()
 			ImGui::CloseCurrentPopup();
 		}
 
-		bool enterPressed = ImGui::InputText(loc.get("launcher.project_name").c_str(), newProjNameBuf_, sizeof(newProjNameBuf_), ImGuiInputTextFlags_EnterReturnsTrue);
+		ImGui::TextUnformatted(loc.get("launcher.project_name").c_str());
+		ImGui::SetNextItemWidth(-1.0f);
+		bool enterPressed = ImGui::InputText("##NewProjName", newProjNameBuf_, sizeof(newProjNameBuf_), ImGuiInputTextFlags_EnterReturnsTrue);
 
 		ImGui::TextUnformatted(loc.get("launcher.project_location").c_str());
 		const float browseW = ImGui::CalcTextSize(loc.get("action.browse").c_str()).x + 24.0f * appliedUiScale_;
-		ImGui::SetNextItemWidth(std::max(120.0f, ImGui::GetContentRegionAvail().x - browseW - 8.0f));
+		ImGui::SetNextItemWidth(std::max(120.0f, ImGui::GetContentRegionAvail().x - browseW - ImGui::GetStyle().ItemSpacing.x));
 		if (ImGui::InputText("##NewProjLocation", newProjDirBuf_, sizeof(newProjDirBuf_), ImGuiInputTextFlags_EnterReturnsTrue))
 			enterPressed = true;
 		ImGui::SameLine();
 		if (ImGui::Button(loc.get("action.browse").c_str(), ImVec2(browseW, 0.0f)))
-		{
-			const FileDialogResult f = FileDialog::selectFolder(loc.get("launcher.project_location"), newProjDirBuf_, nativeWindowHandle());
-			if (f.accepted && !f.path.empty())
-				copyToBuffer(newProjDirBuf_, sizeof(newProjDirBuf_), f.path);
-		}
+			pendingDialog_ = DeferredDialogRequest::BROWSE_NEW_PROJECT_DIR;
 
 		const std::string fullProjPath = (newProjDirBuf_[0] != '\0' && newProjNameBuf_[0] != '\0')
 		    ? Paths::toUtf8((Paths::fromUtf8(newProjDirBuf_) / Paths::fromUtf8(newProjNameBuf_)).lexically_normal())
@@ -2268,7 +2357,7 @@ void EditorApp::drawSettingsModal()
 				const float browseW = ImGui::CalcTextSize(loc.get("action.browse").c_str()).x + 24.0f * appliedUiScale_;
 
 				ImGui::TextUnformatted(loc.get("settings.default_project_dir").c_str());
-				ImGui::SetNextItemWidth(std::max(120.0f, ImGui::GetContentRegionAvail().x - browseW - 8.0f));
+				ImGui::SetNextItemWidth(std::max(120.0f, ImGui::GetContentRegionAvail().x - browseW - ImGui::GetStyle().ItemSpacing.x));
 				if (ImGui::InputText("##DefProjDir", settingsDefaultProjBuf_, sizeof(settingsDefaultProjBuf_), ImGuiInputTextFlags_EnterReturnsTrue))
 				{
 					settings_.data().defaultProjectDir = settingsDefaultProjBuf_;
@@ -2276,19 +2365,11 @@ void EditorApp::drawSettingsModal()
 				}
 				ImGui::SameLine();
 				if (ImGui::Button((loc.get("action.browse") + "##ProjDir").c_str(), ImVec2(browseW, 0.0f)))
-				{
-					const FileDialogResult f = FileDialog::selectFolder(loc.get("settings.default_project_dir"), settingsDefaultProjBuf_, nativeWindowHandle());
-					if (f.accepted && !f.path.empty())
-					{
-						copyToBuffer(settingsDefaultProjBuf_, sizeof(settingsDefaultProjBuf_), f.path);
-						settings_.data().defaultProjectDir = f.path;
-						settings_.save();
-					}
-				}
+					pendingDialog_ = DeferredDialogRequest::BROWSE_SETTINGS_PROJECT_DIR;
 
 				ImGui::Spacing();
 				ImGui::TextUnformatted(loc.get("settings.default_export_dir").c_str());
-				ImGui::SetNextItemWidth(std::max(120.0f, ImGui::GetContentRegionAvail().x - browseW - 8.0f));
+				ImGui::SetNextItemWidth(std::max(120.0f, ImGui::GetContentRegionAvail().x - browseW - ImGui::GetStyle().ItemSpacing.x));
 				if (ImGui::InputText("##DefExportDir", settingsDefaultExportBuf_, sizeof(settingsDefaultExportBuf_), ImGuiInputTextFlags_EnterReturnsTrue))
 				{
 					settings_.data().defaultExportDir = settingsDefaultExportBuf_;
@@ -2297,16 +2378,7 @@ void EditorApp::drawSettingsModal()
 				}
 				ImGui::SameLine();
 				if (ImGui::Button((loc.get("action.browse") + "##ExportDir").c_str(), ImVec2(browseW, 0.0f)))
-				{
-					const FileDialogResult f = FileDialog::selectFolder(loc.get("settings.default_export_dir"), settingsDefaultExportBuf_, nativeWindowHandle());
-					if (f.accepted && !f.path.empty())
-					{
-						copyToBuffer(settingsDefaultExportBuf_, sizeof(settingsDefaultExportBuf_), f.path);
-						settings_.data().defaultExportDir = f.path;
-						syncExportBufferFromSettings();
-						settings_.save();
-					}
-				}
+					pendingDialog_ = DeferredDialogRequest::BROWSE_SETTINGS_EXPORT_DIR;
 			}
 			else if (settingsCategory_ == 3) // Projects
 			{
@@ -2396,8 +2468,10 @@ void EditorApp::drawUnsavedChangesModal()
 		ImGui::OpenPopup(modalTitle.c_str());
 
 	const ImGuiViewport *vp = ImGui::GetMainViewport();
+	const float modalW = std::min(vp->WorkSize.x * 0.86f, 460.0f * appliedUiScale_);
 	ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-	if (ImGui::BeginPopupModal(modalTitle.c_str(), &showUnsavedModal_, ImGuiWindowFlags_AlwaysAutoResize))
+	ImGui::SetNextWindowSizeConstraints(ImVec2(modalW, 0.0f), ImVec2(modalW, vp->WorkSize.y * 0.85f));
+	if (ImGui::BeginPopupModal(modalTitle.c_str(), &showUnsavedModal_, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings))
 	{
 		if (ImGui::IsKeyPressed(ImGuiKey_Escape, false))
 		{
@@ -2457,8 +2531,10 @@ void EditorApp::drawNewSceneModal()
 		ImGui::OpenPopup(modalTitle.c_str());
 
 	const ImGuiViewport *vp = ImGui::GetMainViewport();
+	const float modalW = std::min(vp->WorkSize.x * 0.86f, 460.0f * appliedUiScale_);
 	ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-	if (ImGui::BeginPopupModal(modalTitle.c_str(), &showNewSceneModal_, ImGuiWindowFlags_AlwaysAutoResize))
+	ImGui::SetNextWindowSizeConstraints(ImVec2(modalW, 0.0f), ImVec2(modalW, vp->WorkSize.y * 0.85f));
+	if (ImGui::BeginPopupModal(modalTitle.c_str(), &showNewSceneModal_, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings))
 	{
 		if (ImGui::IsKeyPressed(ImGuiKey_Escape, false))
 		{
@@ -2527,8 +2603,10 @@ void EditorApp::drawRenameSceneModal()
 		ImGui::OpenPopup(modalTitle.c_str());
 
 	const ImGuiViewport *vp = ImGui::GetMainViewport();
+	const float modalW = std::min(vp->WorkSize.x * 0.86f, 460.0f * appliedUiScale_);
 	ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-	if (ImGui::BeginPopupModal(modalTitle.c_str(), &showRenameSceneModal_, ImGuiWindowFlags_AlwaysAutoResize))
+	ImGui::SetNextWindowSizeConstraints(ImVec2(modalW, 0.0f), ImVec2(modalW, vp->WorkSize.y * 0.85f));
+	if (ImGui::BeginPopupModal(modalTitle.c_str(), &showRenameSceneModal_, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings))
 	{
 		if (ImGui::IsKeyPressed(ImGuiKey_Escape, false))
 		{
@@ -2590,8 +2668,10 @@ void EditorApp::drawRenameAssetModal()
 		ImGui::OpenPopup(modalTitle.c_str());
 
 	const ImGuiViewport *vp = ImGui::GetMainViewport();
+	const float modalW = std::min(vp->WorkSize.x * 0.86f, 460.0f * appliedUiScale_);
 	ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-	if (ImGui::BeginPopupModal(modalTitle.c_str(), &showRenameAssetModal_, ImGuiWindowFlags_AlwaysAutoResize))
+	ImGui::SetNextWindowSizeConstraints(ImVec2(modalW, 0.0f), ImVec2(modalW, vp->WorkSize.y * 0.85f));
+	if (ImGui::BeginPopupModal(modalTitle.c_str(), &showRenameAssetModal_, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings))
 	{
 		if (ImGui::IsKeyPressed(ImGuiKey_Escape, false))
 		{
@@ -2644,8 +2724,10 @@ void EditorApp::drawExportModal()
 		ImGui::OpenPopup(modalTitle.c_str());
 
 	const ImGuiViewport *vp = ImGui::GetMainViewport();
+	const float modalW = std::min(vp->WorkSize.x * 0.86f, 520.0f * appliedUiScale_);
 	ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-	if (ImGui::BeginPopupModal(modalTitle.c_str(), &showExportModal_, ImGuiWindowFlags_AlwaysAutoResize))
+	ImGui::SetNextWindowSizeConstraints(ImVec2(modalW, 0.0f), ImVec2(modalW, vp->WorkSize.y * 0.85f));
+	if (ImGui::BeginPopupModal(modalTitle.c_str(), &showExportModal_, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings))
 	{
 		if (ImGui::IsKeyPressed(ImGuiKey_Escape, false))
 		{
@@ -2655,15 +2737,11 @@ void EditorApp::drawExportModal()
 
 		const float browseW = ImGui::CalcTextSize(loc.get("action.browse").c_str()).x + 24.0f * appliedUiScale_;
 		ImGui::TextUnformatted(loc.get("export.output_dir").c_str());
-		ImGui::SetNextItemWidth(std::max(160.0f, 320.0f * appliedUiScale_));
+		ImGui::SetNextItemWidth(std::max(160.0f, ImGui::GetContentRegionAvail().x - browseW - ImGui::GetStyle().ItemSpacing.x));
 		bool confirm = ImGui::InputText("##ExportOutputDir", exportDirBuf_, sizeof(exportDirBuf_), ImGuiInputTextFlags_EnterReturnsTrue);
 		ImGui::SameLine();
 		if (ImGui::Button(loc.get("action.browse").c_str(), ImVec2(browseW, 0.0f)))
-		{
-			const FileDialogResult f = FileDialog::selectFolder(loc.get("export.output_dir"), exportDirBuf_, nativeWindowHandle());
-			if (f.accepted && !f.path.empty())
-				copyToBuffer(exportDirBuf_, sizeof(exportDirBuf_), f.path);
-		}
+			pendingDialog_ = DeferredDialogRequest::BROWSE_EXPORT_DIR;
 
 		if (ImGui::InputText(loc.get("export.exe_name").c_str(), exportNameBuf_, sizeof(exportNameBuf_), ImGuiInputTextFlags_EnterReturnsTrue))
 			confirm = true;
@@ -2695,8 +2773,10 @@ void EditorApp::drawMissingProjectModal()
 		ImGui::OpenPopup(modalTitle.c_str());
 
 	const ImGuiViewport *vp = ImGui::GetMainViewport();
+	const float modalW = std::min(vp->WorkSize.x * 0.86f, 460.0f * appliedUiScale_);
 	ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-	if (ImGui::BeginPopupModal(modalTitle.c_str(), &showMissingProjModal_, ImGuiWindowFlags_AlwaysAutoResize))
+	ImGui::SetNextWindowSizeConstraints(ImVec2(modalW, 0.0f), ImVec2(modalW, vp->WorkSize.y * 0.85f));
+	if (ImGui::BeginPopupModal(modalTitle.c_str(), &showMissingProjModal_, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings))
 	{
 		if (ImGui::IsKeyPressed(ImGuiKey_Escape, false))
 		{

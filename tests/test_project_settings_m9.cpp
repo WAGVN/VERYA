@@ -10,6 +10,18 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
+
+#ifdef _WIN32
+	#ifndef WIN32_LEAN_AND_MEAN
+		#define WIN32_LEAN_AND_MEAN
+	#endif
+	#ifndef NOMINMAX
+		#define NOMINMAX
+	#endif
+	#include <windows.h>
+	#include <objbase.h>
+#endif
 
 namespace {
 
@@ -175,6 +187,20 @@ TEST_CASE("FileDialog headless silent cancellation, test overrides, and filter h
 	CHECK(assetZh.size() == assetEn.size());
 	CHECK(verya::FileDialog::sceneFilters(false).size() == 2);
 	CHECK(verya::FileDialog::sceneFilters(true).size() == 2);
+
+	// Verify native COM STA file dialog readiness even from an MTA thread
+	CHECK(verya::FileDialog::verifyNativeComReady());
+#ifdef _WIN32
+	bool mtaReady = false;
+	std::thread mtaThread([&]() {
+		const HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+		mtaReady = verya::FileDialog::verifyNativeComReady();
+		if (SUCCEEDED(hr))
+			CoUninitialize();
+	});
+	mtaThread.join();
+	CHECK(mtaReady);
+#endif
 }
 
 TEST_CASE("EditorSession unsaved state tracking, asset import, asset rename, and scene rename")
