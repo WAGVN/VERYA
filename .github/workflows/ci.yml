@@ -52,7 +52,9 @@ jobs:
           $vk = Join-Path $env:RUNNER_TEMP 'verya-vulkan-soft'
           New-Item -ItemType Directory -Force -Path $vk | Out-Null
 
-          # 1) Official Vulkan loader (vulkan-1.dll), shipped by LunarG as a portable components zip.
+          # 1) Official Vulkan loader (vulkan-1.dll + vulkaninfo.exe), shipped by LunarG as a
+          #    portable components zip. Everything goes into one directory so the loader, the
+          #    driver and the probe resolve their DLLs exactly like on a developer machine.
           $loaderVer = "${{ env.VERYA_VULKAN_LOADER_VERSION }}"
           $rtName = "VulkanRT-X64-$loaderVer-Components"
           $rtZip = Join-Path $env:RUNNER_TEMP 'vulkanrt-components.zip'
@@ -60,28 +62,52 @@ jobs:
           Invoke-WebRequest "https://sdk.lunarg.com/sdk/download/$loaderVer/windows/$rtName.zip" -OutFile $rtZip
           Expand-Archive -Path $rtZip -DestinationPath $rtDir
           Copy-Item (Join-Path $rtDir "$rtName\x64\vulkan-1.dll") $vk
+          Copy-Item (Join-Path $rtDir "$rtName\x64\vulkaninfo.exe") $vk
 
           # 2) Mesa lavapipe: a CPU Vulkan driver. vulkan_lvp.dll needs libgallium_wgl.dll next to it.
+          #    The archive also carries 32-bit builds under x86\, so extract with the directory
+          #    layout preserved and copy only the x64\ files, instead of flattening with 'e'.
           $mesaVer = "${{ env.VERYA_MESA_VERSION }}"
           $mesaArchive = Join-Path $env:RUNNER_TEMP 'mesa.7z'
+          $mesaExtract = Join-Path $env:RUNNER_TEMP 'mesa'
           Invoke-WebRequest "https://github.com/pal1000/mesa-dist-win/releases/download/$mesaVer/mesa3d-$mesaVer-release-msvc.7z" -OutFile $mesaArchive
           $7z = (Get-Command 7z.exe -ErrorAction SilentlyContinue).Source
           if (-not $7z) { $7z = 'C:\Program Files\7-Zip\7z.exe' }
-          & $7z e $mesaArchive "-o$vk" -y x64/vulkan_lvp.dll x64/libgallium_wgl.dll x64/dxil.dll x64/lvp_icd.x86_64.json
+          & $7z x $mesaArchive "-o$mesaExtract" -y
           if ($LASTEXITCODE -ne 0) { throw "Failed to extract Mesa lavapipe" }
+          foreach ($f in 'vulkan_lvp.dll', 'libgallium_wgl.dll', 'dxil.dll', 'lvp_icd.x86_64.json') {
+            $src = Join-Path $mesaExtract "x64\$f"
+            if (-not (Test-Path $src)) { throw "Mesa archive does not contain x64\$f" }
+            Copy-Item $src $vk
+          }
+
+          # The shipped manifest points to ".\vulkan_lvp.dll". Pin it to the absolute path so the
+          # loader does not depend on how relative ICD paths are resolved on the runner.
+          $icdPath = Join-Path $vk 'lvp_icd.x86_64.json'
+          $icd = Get-Content $icdPath -Raw | ConvertFrom-Json
+          $icd.ICD.library_path = Join-Path $vk 'vulkan_lvp.dll'
+          $icd | ConvertTo-Json -Depth 5 | Set-Content $icdPath -Encoding ascii
 
           # The loader must be reachable from the test executable and from exported games that
           # the tests launch from temp directories, hence PATH. VK_DRIVER_FILES pins the driver
           # list to lavapipe only, so the stack behaves identically on every runner.
           $env:PATH = "$vk;$env:PATH"
-          $env:VK_DRIVER_FILES = Join-Path $vk 'lvp_icd.x86_64.json'
+          $env:VK_DRIVER_FILES = $icdPath
 
           # Sanity check: fail the job early and visibly if the software Vulkan stack is broken.
-          & (Join-Path $rtDir "$rtName\x64\vulkaninfo.exe") --summary
+          # The loader diagnostics and the file listing end up in the log for diagnosis.
+          Get-ChildItem $vk | ForEach-Object { "{0,12}  {1}" -f $_.Length, $_.Name }
+          foreach ($dll in 'vulkan-1.dll', 'vulkan_lvp.dll') {
+            $bytes = [IO.File]::ReadAllBytes((Join-Path $vk $dll))
+            $peOff = [BitConverter]::ToInt32($bytes, 0x3C)
+            "{0}: PE machine 0x{1:X4} (0x8664 = x64)" -f $dll, [BitConverter]::ToUInt16($bytes, $peOff + 4)
+          }
+          $env:VK_LOADER_DEBUG = 'driver,warn,error'
+          & (Join-Path $vk 'vulkaninfo.exe') --summary
           if ($LASTEXITCODE -ne 0) { throw "vulkaninfo failed: software Vulkan stack is not usable" }
 
           $vk | Out-File -FilePath $env:GITHUB_PATH -Append
-          "VK_DRIVER_FILES=$env:VK_DRIVER_FILES" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "VK_DRIVER_FILES=$icdPath" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Run CTest (${{ matrix.config }})
         # VERYA_REQUIRE_GPU=1 turns a silent "no GPU -> skip" into a failure, so the GPU tests
