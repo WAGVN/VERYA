@@ -33,6 +33,8 @@ AssetType AssetMeta::inferTypeFromExtension(const std::string &path)
 		return AssetType::FONT;
 	if (ext == ".atlas" || ext == ".json")
 		return AssetType::ATLAS;
+	if (ext == ".mp4" || ext == ".webm" || ext == ".mkv" || ext == ".avi" || ext == ".mov" || ext == ".ogv")
+		return AssetType::VIDEO;
 	return AssetType::UNKNOWN;
 }
 
@@ -48,6 +50,7 @@ std::string AssetMeta::typeToString(AssetType type)
 		case AssetType::TILEMAP: return "tilemap";
 		case AssetType::FONT: return "font";
 		case AssetType::ATLAS: return "atlas";
+		case AssetType::VIDEO: return "video";
 		case AssetType::UNKNOWN:
 		default: return "unknown";
 	}
@@ -71,6 +74,8 @@ AssetType AssetMeta::typeFromString(const std::string &str)
 		return AssetType::FONT;
 	if (str == "atlas")
 		return AssetType::ATLAS;
+	if (str == "video")
+		return AssetType::VIDEO;
 	return AssetType::UNKNOWN;
 }
 

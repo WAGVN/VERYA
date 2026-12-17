@@ -466,6 +466,42 @@ bool SceneSerializer::serializeComponentByName(const Registry &registry, Entity 
 		};
 		return true;
 	}
+	if (typeName == "TimelinePlayer")
+	{
+		const auto *c = registry.tryGet<TimelinePlayerComponent>(entity);
+		if (!c)
+			return false;
+		outJson = {
+			{ "clip",           assetRefToJson(c->clip) },
+			{ "inlineClipJson", c->inlineClipJson       },
+			{ "elapsed",        c->elapsed              },
+			{ "speed",          c->speed                },
+			{ "playing",        c->playing              },
+			{ "loop",           c->loop                 }
+		};
+		return true;
+	}
+	if (typeName == "VideoPlayer")
+	{
+		const auto *c = registry.tryGet<VideoPlayerComponent>(entity);
+		if (!c)
+			return false;
+		outJson = {
+			{ "video",        assetRefToJson(c->video) },
+			{ "playOnStart",  c->playOnStart           },
+			{ "loop",         c->loop                  },
+			{ "volume",       c->volume                },
+			{ "muted",        c->muted                 },
+			{ "playbackRate", c->playbackRate          },
+			{ "fullscreen",   c->fullscreen            },
+			{ "size",         vec2ToJson(c->size)      },
+			{ "tint",         colorToJson(c->tint)     },
+			{ "layer",        c->layer                 },
+			{ "depth",        c->depth                 },
+			{ "visible",      c->visible               }
+		};
+		return true;
+	}
 
 	return false;
 }
@@ -812,6 +848,38 @@ bool SceneSerializer::deserializeComponentByName(Registry &registry, Entity enti
 		c.interactive = j.value("interactive", c.interactive);
 		return true;
 	}
+	if (typeName == "TimelinePlayer")
+	{
+		auto &c = registry.has<TimelinePlayerComponent>(entity) ? registry.get<TimelinePlayerComponent>(entity) : registry.emplace<TimelinePlayerComponent>(entity);
+		if (j.contains("clip"))
+			c.clip = jsonToAssetRef(j["clip"]);
+		c.inlineClipJson = j.value("inlineClipJson", c.inlineClipJson);
+		c.elapsed = j.value("elapsed", c.elapsed);
+		c.speed = j.value("speed", c.speed);
+		c.playing = j.value("playing", c.playing);
+		c.loop = j.value("loop", c.loop);
+		return true;
+	}
+	if (typeName == "VideoPlayer")
+	{
+		auto &c = registry.has<VideoPlayerComponent>(entity) ? registry.get<VideoPlayerComponent>(entity) : registry.emplace<VideoPlayerComponent>(entity);
+		if (j.contains("video"))
+			c.video = jsonToAssetRef(j["video"]);
+		c.playOnStart = j.value("playOnStart", c.playOnStart);
+		c.loop = j.value("loop", c.loop);
+		c.volume = j.value("volume", c.volume);
+		c.muted = j.value("muted", c.muted);
+		c.playbackRate = j.value("playbackRate", c.playbackRate);
+		c.fullscreen = j.value("fullscreen", c.fullscreen);
+		if (j.contains("size"))
+			c.size = jsonToVec2(j["size"], c.size);
+		if (j.contains("tint"))
+			c.tint = jsonToColor(j["tint"], c.tint);
+		c.layer = j.value("layer", c.layer);
+		c.depth = j.value("depth", c.depth);
+		c.visible = j.value("visible", c.visible);
+		return true;
+	}
 
 	return false;
 }
@@ -911,6 +979,16 @@ bool SceneSerializer::removeComponentByName(Registry &registry, Entity entity, c
 		registry.remove<UIElementComponent>(entity);
 		return true;
 	}
+	if (typeName == "TimelinePlayer")
+	{
+		registry.remove<TimelinePlayerComponent>(entity);
+		return true;
+	}
+	if (typeName == "VideoPlayer")
+	{
+		registry.remove<VideoPlayerComponent>(entity);
+		return true;
+	}
 	return false;
 }
 
@@ -923,7 +1001,8 @@ nlohmann::json SceneSerializer::serializeEntity(const Registry &registry, Entity
 		"Text2D", "ParticleEmitter",
 		"RigidBody2D", "Collider2D",
 		"Script", "AudioSource2D", "AudioListener2D",
-		"UICanvas", "UIElement"
+		"UICanvas", "UIElement",
+		"TimelinePlayer", "VideoPlayer"
 	};
 
 	nlohmann::json comps = nlohmann::json::object();

@@ -18,7 +18,8 @@ enum class AssetType : uint8
 	PREFAB,
 	TILEMAP,
 	FONT,
-	ATLAS
+	ATLAS,
+	VIDEO
 };
 
 /// .meta JSON sidecar storing stable UUID, asset type, and import settings

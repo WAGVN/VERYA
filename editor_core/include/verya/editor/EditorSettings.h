@@ -31,11 +31,16 @@ struct EditorSettingsData
 	float uiScale = 1.0f;
 	bool showViewportGrid = true;
 	EditorTheme theme = EditorTheme::DARK_SLATE;
+	std::string windowMode = "windowed";
+	uint32 layoutSchemaVersion = 3;
 	std::string defaultProjectDir;
 	std::string defaultExportDir = "dist";
 	std::vector<RecentProjectEntry> recentProjects;
 	std::unordered_map<std::string, bool> moduleVisibility;
 	std::unordered_map<std::string, std::string> customShortcuts;
+	std::vector<std::string> fsExpandedDirs;
+	bool fsGridView = false;
+	float fsLeftPaneWidth = 210.0f;
 };
 
 /// Persistent editor preferences and recent project registry stored in per-user data dir
@@ -43,6 +48,7 @@ class EditorSettings
 {
   public:
 	static constexpr uint32 FORMAT_VERSION = 1;
+	static constexpr uint32 CURRENT_LAYOUT_SCHEMA_VERSION = 3;
 	static constexpr size_t MAX_RECENT_PROJECTS = 15;
 
 	EditorSettings();

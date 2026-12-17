@@ -1,3 +1,5 @@
+#include <verya/animation/KeyframeTimeline.h>
+#include <verya/animation/TweenSystem.h>
 #include <verya/assets/AssetDatabase.h>
 #include <verya/assets/AssetManager.h>
 #include <verya/assets/PakArchive.h>
@@ -25,6 +27,7 @@
 #include <verya/rhi/VulkanContext.h>
 #include <verya/scripting/LuaEngine.h>
 #include <verya/ui/UISystem.h>
+#include <verya/video/VideoPlayer.h>
 
 #include <nlohmann/json.hpp>
 #include <nvrhi/utils.h>
@@ -46,6 +49,8 @@ int main(int argc, char **argv)
 	std::string projectDirOverride;
 	bool noVsync = false;
 	bool forceValidation = false;
+	verya::WindowMode cliWinMode = verya::WindowMode::WINDOWED;
+	bool hasCliWinMode = false;
 
 	for (size_t i = 1; i < args.size(); ++i)
 	{
@@ -60,6 +65,16 @@ int main(int argc, char **argv)
 			noVsync = true;
 		else if (arg == "--validation")
 			forceValidation = true;
+		else if (arg == "--borderless")
+		{
+			cliWinMode = verya::WindowMode::BORDERLESS;
+			hasCliWinMode = true;
+		}
+		else if (arg == "--fullscreen")
+		{
+			cliWinMode = verya::WindowMode::FULLSCREEN;
+			hasCliWinMode = true;
+		}
 	}
 
 	const std::filesystem::path exeDir = verya::Paths::executableDir();
@@ -71,6 +86,7 @@ int main(int argc, char **argv)
 	std::string startScenePath = "scenes/main.vscene";
 	std::string pakFile = "game.vpak";
 	std::string fontAssetPath;
+	std::string cfgWindowMode = "windowed";
 
 	std::error_code ec;
 	const bool cfgExists = std::filesystem::exists(cfgPath, ec);
@@ -95,6 +111,7 @@ int main(int argc, char **argv)
 			startScenePath = cfg.value("startScene", startScenePath);
 			pakFile = cfg.value("pakFile", pakFile);
 			fontAssetPath = cfg.value("fontPath", fontAssetPath);
+			cfgWindowMode = cfg.value("windowMode", cfgWindowMode);
 		}
 		catch (const std::exception &ex)
 		{
@@ -161,6 +178,8 @@ int main(int argc, char **argv)
 	verya::WindowDesc winDesc;
 	winDesc.title = gameTitle;
 	winDesc.visible = (maxSmokeFrames < 0);
+	if (maxSmokeFrames < 0)
+		winDesc.mode = hasCliWinMode ? cliWinMode : verya::Window::modeFromString(cfgWindowMode);
 	if (!window.create(winDesc))
 	{
 		VERYA_LOG_FATAL("Runtime", "Failed to create application window");
@@ -331,6 +350,8 @@ int main(int argc, char **argv)
 			VERYA_LOG_WARN("Runtime", "Audio device unavailable; continuing with null/silent audio mode");
 		verya::UISystem ui;
 		verya::AnimationLibrary animLib;
+		verya::TweenSystem tweens;
+		verya::VideoSystem videos;
 		if (exitCode == 0 && hasProject)
 			animLib.loadFromVFS(vfs, assetDb, &scene);
 		verya::Time clock;
@@ -345,7 +366,7 @@ int main(int argc, char **argv)
 			}
 			else
 			{
-				lua.bindSubsystems(&scene, &vfs, &assetDb, &input, &physics, &audio, &particles, &clock);
+				lua.bindSubsystems(&scene, &vfs, &assetDb, &input, &physics, &audio, &particles, &clock, &tweens, &videos);
 				physics.setContactCallback([&](const verya::PhysicsContactEvent &ev) {
 					if (scene.registry().isAlive(ev.entityA))
 						lua.dispatchCollision(ev.entityA, ev.entityB, ev.isSensor, ev.began);
@@ -363,6 +384,8 @@ int main(int argc, char **argv)
 		{
 			window.pollEvents();
 			input.beginFrame();
+			if (input.isKeyPressed(verya::KeyCode::F11))
+				window.toggleFullscreen();
 			const float dt = clock.tick();
 
 			if (window.consumeResizedFlag() && !window.isMinimized())
@@ -380,6 +403,9 @@ int main(int argc, char **argv)
 			verya::AnimationSystem::update(scene, animLib, dt, [&](verya::Entity ent, const verya::AnimationEvent &ev) {
 				lua.dispatchAnimationEvent(ent, ev.eventName, ev.payload);
 			});
+			tweens.update(scene, dt);
+			verya::KeyframeTimelineSystem::update(scene, &vfs, &assetDb, dt);
+			videos.update(scene, vfs, assetDb, &audio, dt);
 			particles.update(scene, dt);
 			ui.update(scene, input, static_cast<verya::uint32>(window.framebufferWidth()), static_cast<verya::uint32>(window.framebufferHeight()), [&](const verya::UIEvent &ev) {
 				lua.dispatchUIEvent(ev);
@@ -408,6 +434,7 @@ int main(int argc, char **argv)
 				}
 
 				auto *cmd = rhi.commandList();
+				videos.uploadAndSubmit(scene, rhi.device(), cmd, pipeline.renderer(), cam, false);
 				cmd->open();
 
 				verya::RenderFrameCallbacks frameCbs;
@@ -415,6 +442,7 @@ int main(int argc, char **argv)
 				frameCbs.defaultFont = &defaultFont;
 				frameCbs.submitExtraWorld = [&](verya::Renderer2D &r) {
 					submitTilemaps(scene, cam);
+					videos.uploadAndSubmit(scene, nullptr, nullptr, r, cam, true);
 					particles.submit(scene, r, resolveTex);
 				};
 				frameCbs.renderOverlay = [&](nvrhi::ICommandList *c, nvrhi::IFramebuffer *fb, verya::Renderer2D &r, verya::TextRenderer &tr, verya::SDFFont *f) {
@@ -443,6 +471,8 @@ int main(int argc, char **argv)
 
 		rhi.waitIdle();
 		physics.setContactCallback(nullptr);
+		videos.clear();
+		tweens.clear();
 		lua.shutdown();
 		audio.shutdown();
 		tilemapCache.clear();

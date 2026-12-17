@@ -19,6 +19,8 @@ class PhysicsWorld2D;
 class AudioEngine;
 class ParticleSystem;
 class Time;
+class TweenSystem;
+class VideoSystem;
 struct UIEvent;
 
 struct LuaErrorRecord
@@ -51,7 +53,9 @@ class LuaEngine
 	    PhysicsWorld2D *physics,
 	    AudioEngine *audio,
 	    ParticleSystem *particles,
-	    Time *time);
+	    Time *time,
+	    TweenSystem *tweens = nullptr,
+	    VideoSystem *videos = nullptr);
 
 	/// Executes an arbitrary Lua chunk with isolated error handling
 	bool executeString(const std::string &code, const std::string &chunkName = "chunk.lua");

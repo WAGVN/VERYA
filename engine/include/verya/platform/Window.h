@@ -9,6 +9,14 @@ struct GLFWwindow;
 
 namespace verya {
 
+/// Display mode for an OS window
+enum class WindowMode : uint8
+{
+	WINDOWED = 0,
+	BORDERLESS = 1,
+	FULLSCREEN = 2
+};
+
 /// Configuration for creating a GLFW window with Vulkan surface support
 struct WindowDesc
 {
@@ -18,6 +26,7 @@ struct WindowDesc
 	bool resizable = true;
 	bool vsync = true;
 	bool visible = true;
+	WindowMode mode = WindowMode::WINDOWED;
 };
 
 /// GLFW window wrapper owning the OS window and event callbacks
@@ -52,11 +61,19 @@ class Window
 
 	/// Returns the window content scale (DPI scale) reported by the OS
 	void contentScale(float &x, float &y) const;
+	bool isIconified() const;
 
-	/// Switches between native fullscreen on the primary monitor and the previous windowed placement
+	/// Switches between windowed, borderless fullscreen, and exclusive fullscreen modes
+	void setWindowMode(WindowMode mode);
+	WindowMode windowMode() const { return windowMode_; }
+	void cycleWindowMode();
+	static std::string modeToString(WindowMode mode);
+	static WindowMode modeFromString(const std::string &str);
+
+	/// Switches between fullscreen and windowed placement
 	void setFullscreen(bool enabled);
 	void toggleFullscreen();
-	bool isFullscreen() const { return fullscreen_; }
+	bool isFullscreen() const { return windowMode_ != WindowMode::WINDOWED; }
 
 	bool consumeResizedFlag();
 	GLFWwindow *nativeHandle() const { return window_; }
@@ -76,7 +93,10 @@ class Window
 	int32 windowedY_ = 0;
 	int32 windowedW_ = 1440;
 	int32 windowedH_ = 900;
-	bool fullscreen_ = false;
+	mutable float cachedScaleX_ = 1.0f;
+	mutable float cachedScaleY_ = 1.0f;
+	WindowMode windowMode_ = WindowMode::WINDOWED;
+	bool wasMaximized_ = false;
 	bool resized_ = false;
 	std::function<void(int32, int32)> resizeCallback_;
 };

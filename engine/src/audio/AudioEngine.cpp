@@ -52,6 +52,103 @@ struct MusicState
 	bool hasNativeSound = false;
 };
 
+struct PcmStreamDataSource
+{
+	ma_data_source_base base{};
+	ma_pcm_rb rb{};
+	uint32 sampleRate = 48000;
+	uint32 channels = 2;
+};
+
+ma_result pcmDsRead(ma_data_source *pDataSource, void *pFramesOut, ma_uint64 frameCount, ma_uint64 *pFramesRead)
+{
+	auto *ds = reinterpret_cast<PcmStreamDataSource *>(pDataSource);
+	if (!ds || !pFramesOut || frameCount == 0)
+	{
+		if (pFramesRead)
+			*pFramesRead = 0;
+		return MA_INVALID_ARGS;
+	}
+	float *outF = static_cast<float *>(pFramesOut);
+	ma_uint64 totalRead = 0;
+	ma_uint32 remaining = static_cast<ma_uint32>(frameCount);
+	while (remaining > 0)
+	{
+		ma_uint32 avail = remaining;
+		void *srcBuf = nullptr;
+		if (ma_pcm_rb_acquire_read(&ds->rb, &avail, &srcBuf) != MA_SUCCESS || avail == 0 || !srcBuf)
+			break;
+		std::memcpy(outF + totalRead * ds->channels, srcBuf, static_cast<size_t>(avail) * ds->channels * sizeof(float));
+		ma_pcm_rb_commit_read(&ds->rb, avail);
+		totalRead += avail;
+		remaining -= avail;
+	}
+	if (totalRead < frameCount)
+	{
+		const size_t zeroSamples = static_cast<size_t>(frameCount - totalRead) * ds->channels;
+		std::memset(outF + totalRead * ds->channels, 0, zeroSamples * sizeof(float));
+	}
+	if (pFramesRead)
+		*pFramesRead = frameCount;
+	return MA_SUCCESS;
+}
+
+ma_result pcmDsSeek(ma_data_source *, ma_uint64)
+{
+	return MA_NOT_IMPLEMENTED;
+}
+
+ma_result pcmDsGetDataFormat(ma_data_source *pDataSource, ma_format *pFormat, ma_uint32 *pChannels, ma_uint32 *pSampleRate, ma_channel *pChannelMap, size_t channelMapCap)
+{
+	auto *ds = reinterpret_cast<PcmStreamDataSource *>(pDataSource);
+	if (!ds)
+		return MA_INVALID_ARGS;
+	if (pFormat)
+		*pFormat = ma_format_f32;
+	if (pChannels)
+		*pChannels = ds->channels;
+	if (pSampleRate)
+		*pSampleRate = ds->sampleRate;
+	if (pChannelMap && channelMapCap > 0)
+		ma_channel_map_init_standard(ma_standard_channel_map_default, pChannelMap, channelMapCap, ds->channels);
+	return MA_SUCCESS;
+}
+
+ma_result pcmDsGetCursor(ma_data_source *, ma_uint64 *pCursor)
+{
+	if (pCursor)
+		*pCursor = 0;
+	return MA_SUCCESS;
+}
+
+ma_result pcmDsGetLength(ma_data_source *, ma_uint64 *pLength)
+{
+	if (pLength)
+		*pLength = 0;
+	return MA_NOT_IMPLEMENTED;
+}
+
+const ma_data_source_vtable gPcmDsVtable = {
+	pcmDsRead,
+	pcmDsSeek,
+	pcmDsGetDataFormat,
+	pcmDsGetCursor,
+	pcmDsGetLength,
+	nullptr,
+	0
+};
+
+struct PcmStreamVoice
+{
+	uint64 id = 0;
+	AudioBus bus = AudioBus::MUSIC;
+	float baseVolume = 1.0f;
+	bool paused = false;
+	bool hasNative = false;
+	PcmStreamDataSource ds{};
+	ma_sound sound{};
+};
+
 }
 
 struct AudioEngine::Impl
@@ -76,6 +173,8 @@ struct AudioEngine::Impl
 	std::unordered_set<uint64> startedEntities;
 	MusicState music;
 	std::unordered_map<std::string, std::vector<uint8>> cachedAudioBytes;
+	std::vector<std::unique_ptr<PcmStreamVoice>> pcmStreams;
+	uint64 nextPcmStreamId = 1;
 
 	uint64 startSfxInternal(
 	    const std::string &virtualPath,
@@ -142,6 +241,11 @@ struct AudioEngine::Impl
 		}
 		if (music.playing && music.hasNativeSound)
 			ma_sound_set_volume(&music.sound, effectiveGain(AudioBus::MUSIC, music.targetVolume, music.currentFade));
+		for (auto &ps : pcmStreams)
+		{
+			if (ps && ps->hasNative)
+				ma_sound_set_volume(&ps->sound, ps->paused ? 0.0f : effectiveGain(ps->bus, ps->baseVolume, 1.0f));
+		}
 	}
 };
 
@@ -213,6 +317,20 @@ void AudioEngine::shutdown()
 		impl_->music.hasNativeSound = false;
 	}
 	impl_->music.playing = false;
+
+	if (impl_->engineReady)
+	{
+		for (auto &ps : impl_->pcmStreams)
+		{
+			if (ps && ps->hasNative)
+			{
+				ma_sound_uninit(&ps->sound);
+				ma_data_source_uninit(&ps->ds);
+				ma_pcm_rb_uninit(&ps->ds.rb);
+			}
+		}
+	}
+	impl_->pcmStreams.clear();
 
 	if (impl_->engineReady)
 	{
@@ -805,6 +923,136 @@ uint32 AudioEngine::channels() const
 			return dev->playback.channels > 0 ? dev->playback.channels : 2u;
 	}
 	return 2u;
+}
+
+uint64 AudioEngine::createPcmStream(uint32 sampleRate, uint32 channels, AudioBus bus)
+{
+	if (!impl_->initialized || sampleRate == 0 || channels == 0)
+		return 0;
+
+	auto ps = std::make_unique<PcmStreamVoice>();
+	ps->id = impl_->nextPcmStreamId++;
+	ps->bus = bus;
+	ps->ds.sampleRate = sampleRate;
+	ps->ds.channels = std::min(channels, 8u);
+
+	if (impl_->engineReady)
+	{
+		const ma_uint32 rbFrames = sampleRate * 2u;
+		if (ma_pcm_rb_init(ma_format_f32, ps->ds.channels, rbFrames, nullptr, nullptr, &ps->ds.rb) == MA_SUCCESS)
+		{
+			ma_data_source_config dsCfg = ma_data_source_config_init();
+			dsCfg.vtable = &gPcmDsVtable;
+			if (ma_data_source_init(&dsCfg, &ps->ds) == MA_SUCCESS)
+			{
+				if (ma_sound_init_from_data_source(&impl_->engine, &ps->ds, 0, nullptr, &ps->sound) == MA_SUCCESS)
+				{
+					ma_sound_set_volume(&ps->sound, impl_->effectiveGain(bus, ps->baseVolume, 1.0f));
+					ma_sound_start(&ps->sound);
+					ps->hasNative = true;
+				}
+				else
+				{
+					ma_data_source_uninit(&ps->ds);
+					ma_pcm_rb_uninit(&ps->ds.rb);
+				}
+			}
+			else
+			{
+				ma_pcm_rb_uninit(&ps->ds.rb);
+			}
+		}
+	}
+
+	const uint64 id = ps->id;
+	impl_->pcmStreams.push_back(std::move(ps));
+	return id;
+}
+
+void AudioEngine::pushPcmFrames(uint64 streamId, const float *interleavedFrames, uint32 frameCount)
+{
+	if (!interleavedFrames || frameCount == 0)
+		return;
+	for (auto &ps : impl_->pcmStreams)
+	{
+		if (!ps || ps->id != streamId || !ps->hasNative)
+			continue;
+		ma_uint32 offsetFrames = 0;
+		ma_uint32 remaining = frameCount;
+		while (remaining > 0)
+		{
+			ma_uint32 writable = remaining;
+			void *dstBuf = nullptr;
+			if (ma_pcm_rb_acquire_write(&ps->ds.rb, &writable, &dstBuf) != MA_SUCCESS || writable == 0 || !dstBuf)
+				break;
+			std::memcpy(dstBuf,
+			            interleavedFrames + static_cast<size_t>(offsetFrames) * ps->ds.channels,
+			            static_cast<size_t>(writable) * ps->ds.channels * sizeof(float));
+			ma_pcm_rb_commit_write(&ps->ds.rb, writable);
+			offsetFrames += writable;
+			remaining -= writable;
+		}
+		break;
+	}
+}
+
+void AudioEngine::clearPcmStream(uint64 streamId)
+{
+	for (auto &ps : impl_->pcmStreams)
+	{
+		if (ps && ps->id == streamId && ps->hasNative)
+		{
+			ma_pcm_rb_reset(&ps->ds.rb);
+			break;
+		}
+	}
+}
+
+void AudioEngine::setPcmStreamVolume(uint64 streamId, float volume)
+{
+	for (auto &ps : impl_->pcmStreams)
+	{
+		if (ps && ps->id == streamId)
+		{
+			ps->baseVolume = std::clamp(volume, 0.0f, 2.0f);
+			if (ps->hasNative)
+				ma_sound_set_volume(&ps->sound, ps->paused ? 0.0f : impl_->effectiveGain(ps->bus, ps->baseVolume, 1.0f));
+			break;
+		}
+	}
+}
+
+void AudioEngine::setPcmStreamPaused(uint64 streamId, bool paused)
+{
+	for (auto &ps : impl_->pcmStreams)
+	{
+		if (ps && ps->id == streamId)
+		{
+			ps->paused = paused;
+			if (ps->hasNative)
+				ma_sound_set_volume(&ps->sound, ps->paused ? 0.0f : impl_->effectiveGain(ps->bus, ps->baseVolume, 1.0f));
+			break;
+		}
+	}
+}
+
+void AudioEngine::destroyPcmStream(uint64 streamId)
+{
+	for (auto it = impl_->pcmStreams.begin(); it != impl_->pcmStreams.end(); ++it)
+	{
+		if (*it && (*it)->id == streamId)
+		{
+			if ((*it)->hasNative && impl_->engineReady)
+			{
+				ma_sound_stop(&(*it)->sound);
+				ma_sound_uninit(&(*it)->sound);
+				ma_data_source_uninit(&(*it)->ds);
+				ma_pcm_rb_uninit(&(*it)->ds.rb);
+			}
+			impl_->pcmStreams.erase(it);
+			return;
+		}
+	}
 }
 
 }

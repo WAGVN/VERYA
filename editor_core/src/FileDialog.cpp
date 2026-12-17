@@ -12,6 +12,7 @@
 		#define NOMINMAX
 	#endif
 	#include <windows.h>
+	#include <shellapi.h>
 	#include <shobjidl.h>
 #endif
 
@@ -355,23 +356,25 @@ std::vector<FileFilter> FileDialog::assetImportFilters(bool chinese)
 	if (chinese)
 	{
 		return {
-			{ "全部支持素材",			                  "*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.wav;*.ogg;*.mp3;*.flac;*.tmx;*.json;*.lua;*.ttf;*.otf;*.ttc;*.fnt" },
-			{ "图片素材 (*.png;*.jpg;*.jpeg;*.bmp;*.tga)", "*.png;*.jpg;*.jpeg;*.bmp;*.tga"                                                                     },
-			{ "音频素材 (*.wav;*.ogg;*.mp3;*.flac)",       "*.wav;*.ogg;*.mp3;*.flac"                                                                           },
-			{ "瓦片地图 / JSON (*.tmx;*.json)",            "*.tmx;*.json"			                                                                           },
-			{ "Lua 脚本 (*.lua)",                          "*.lua"			                                                                                  },
-			{ "字体 (*.ttf;*.otf;*.ttc;*.fnt)",            "*.ttf;*.otf;*.ttc;*.fnt"			                                                                },
-			{ "所有文件 (*.*)",                            "*.*"			                                                                                    }
+			{ "全部支持素材",			                  "*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.wav;*.ogg;*.mp3;*.flac;*.mp4;*.webm;*.mkv;*.avi;*.mov;*.tmx;*.json;*.lua;*.ttf;*.otf;*.ttc;*.fnt" },
+			{ "图片素材 (*.png;*.jpg;*.jpeg;*.bmp;*.tga)", "*.png;*.jpg;*.jpeg;*.bmp;*.tga"			                                                                                        },
+			{ "音频素材 (*.wav;*.ogg;*.mp3;*.flac)",       "*.wav;*.ogg;*.mp3;*.flac"			                                                                                              },
+			{ "视频素材 (*.mp4;*.webm;*.mkv;*.avi;*.mov)", "*.mp4;*.webm;*.mkv;*.avi;*.mov"			                                                                                        },
+			{ "瓦片地图 / JSON (*.tmx;*.json)",            "*.tmx;*.json"			                                                                                                          },
+			{ "Lua 脚本 (*.lua)",                          "*.lua"			                                                                                                                 },
+			{ "字体 (*.ttf;*.otf;*.ttc;*.fnt)",            "*.ttf;*.otf;*.ttc;*.fnt"			                                                                                               },
+			{ "所有文件 (*.*)",                            "*.*"			                                                                                                                   }
 		};
 	}
 	return {
-		{ "All Supported Assets",                    "*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.wav;*.ogg;*.mp3;*.flac;*.tmx;*.json;*.lua;*.ttf;*.otf;*.ttc;*.fnt" },
-		{ "Images (*.png;*.jpg;*.jpeg;*.bmp;*.tga)", "*.png;*.jpg;*.jpeg;*.bmp;*.tga"                                                                     },
-		{ "Audio (*.wav;*.ogg;*.mp3;*.flac)",        "*.wav;*.ogg;*.mp3;*.flac"		                                                                   },
-		{ "Tilemaps / JSON (*.tmx;*.json)",          "*.tmx;*.json"		                                                                               },
-		{ "Lua Scripts (*.lua)",                     "*.lua"		                                                                                      },
-		{ "Fonts (*.ttf;*.otf;*.ttc;*.fnt)",         "*.ttf;*.otf;*.ttc;*.fnt"		                                                                    },
-		{ "All Files (*.*)",                         "*.*"		                                                                                        }
+		{ "All Supported Assets",                    "*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.wav;*.ogg;*.mp3;*.flac;*.mp4;*.webm;*.mkv;*.avi;*.mov;*.tmx;*.json;*.lua;*.ttf;*.otf;*.ttc;*.fnt" },
+		{ "Images (*.png;*.jpg;*.jpeg;*.bmp;*.tga)", "*.png;*.jpg;*.jpeg;*.bmp;*.tga"		                                                                                            },
+		{ "Audio (*.wav;*.ogg;*.mp3;*.flac)",        "*.wav;*.ogg;*.mp3;*.flac"		                                                                                                  },
+		{ "Video (*.mp4;*.webm;*.mkv;*.avi;*.mov)",  "*.mp4;*.webm;*.mkv;*.avi;*.mov"		                                                                                            },
+		{ "Tilemaps / JSON (*.tmx;*.json)",          "*.tmx;*.json"		                                                                                                              },
+		{ "Lua Scripts (*.lua)",                     "*.lua"		                                                                                                                     },
+		{ "Fonts (*.ttf;*.otf;*.ttc;*.fnt)",         "*.ttf;*.otf;*.ttc;*.fnt"		                                                                                                   },
+		{ "All Files (*.*)",                         "*.*"		                                                                                                                       }
 	};
 }
 
@@ -411,6 +414,48 @@ bool FileDialog::verifyNativeComReady()
 	return verifyWin32ComSta();
 #else
 	return true;
+#endif
+}
+
+bool FileDialog::revealInExplorer(const std::string &path)
+{
+	if (path.empty())
+		return false;
+	if (gHeadlessDialogs)
+		return true;
+#ifdef _WIN32
+	std::error_code ec;
+	const std::filesystem::path native = Paths::fromUtf8(path).lexically_normal();
+	if (!std::filesystem::exists(native, ec))
+		return false;
+	if (std::filesystem::is_directory(native, ec))
+	{
+		const HINSTANCE res = ShellExecuteW(nullptr, L"open", native.wstring().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+		return reinterpret_cast<uintptr_t>(res) > 32;
+	}
+	const std::wstring arg = L"/select,\"" + native.wstring() + L"\"";
+	const HINSTANCE res = ShellExecuteW(nullptr, L"open", L"explorer.exe", arg.c_str(), nullptr, SW_SHOWNORMAL);
+	return reinterpret_cast<uintptr_t>(res) > 32;
+#else
+	return false;
+#endif
+}
+
+bool FileDialog::openWithDefaultApp(const std::string &path)
+{
+	if (path.empty())
+		return false;
+	if (gHeadlessDialogs)
+		return true;
+#ifdef _WIN32
+	std::error_code ec;
+	const std::filesystem::path native = Paths::fromUtf8(path).lexically_normal();
+	if (!std::filesystem::exists(native, ec))
+		return false;
+	const HINSTANCE res = ShellExecuteW(nullptr, L"open", native.wstring().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+	return reinterpret_cast<uintptr_t>(res) > 32;
+#else
+	return false;
 #endif
 }
 

@@ -20,6 +20,7 @@ void CliRunner::printHelp()
 	          << "  asset scan <projectDir>\n"
 	          << "  asset import <projectDir> <sourceFile> [--subdir <dir>]\n"
 	          << "  asset rename <projectDir> <oldVirtualPath> <newName>\n"
+	          << "  fs ls|mkdir|touch|mv|cp|rm <projectDir> <args...>\n"
 	          << "  scene new <projectDir> <scenePath> [--name <SceneName>]\n"
 	          << "  scene rename <projectDir> <scenePath> --name <NewName>\n"
 	          << "  entity create <projectDir> <scenePath> --name <Name>\n"
@@ -111,6 +112,31 @@ int CliRunner::runArgs(const std::vector<std::string> &args)
 			return 1;
 		}
 		return 0;
+	}
+
+	if (cmd == "fs" && args.size() >= 3)
+	{
+		const std::string &sub = args[1];
+		if (!session.openProject(args[2]))
+			return 1;
+		if (sub == "ls")
+		{
+			const std::string dir = (args.size() >= 4) ? args[3] : "";
+			for (const VfsDirEntry &e : session.vfs().listDirectory(dir))
+				std::cout << (e.isDirectory ? "[D] " : "[F] ") << e.virtualPath << "\n";
+			return 0;
+		}
+		if (sub == "mkdir" && args.size() >= 4)
+			return session.createFolder(args[3]).success ? 0 : 1;
+		if (sub == "touch" && args.size() >= 4)
+			return session.createFile(args[3], getFlag("--content", "")).success ? 0 : 1;
+		if (sub == "mv" && args.size() >= 5)
+			return session.movePath(args[3], args[4]).success ? 0 : 1;
+		if (sub == "cp" && args.size() >= 5)
+			return session.copyPath(args[3], args[4]).success ? 0 : 1;
+		if (sub == "rm" && args.size() >= 4)
+			return session.deletePath(args[3]).success ? 0 : 1;
+		return 1;
 	}
 
 	if (cmd == "scene" && args.size() >= 4 && args[1] == "new")

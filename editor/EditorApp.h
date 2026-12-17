@@ -17,12 +17,17 @@
 #include <verya/rhi/RenderTarget2D.h>
 #include <verya/rhi/Texture2D.h>
 #include <verya/rhi/VulkanContext.h>
+#include <verya/video/VideoPlayer.h>
 #include <array>
 #include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
+
+struct ImDrawList;
+struct ImVec2;
 
 namespace verya {
 
@@ -48,6 +53,14 @@ class EditorApp
 		ROTATE,
 		SCALE,
 		SHEAR
+	};
+
+	enum class GizmoAxis : uint8
+	{
+		NONE = 0,
+		X,
+		Y,
+		XY
 	};
 
 	enum class PendingAction : uint8
@@ -94,6 +107,7 @@ class EditorApp
 	void pollContentScale();
 	bool isChordTriggered(const KeyChord &chord) const;
 	void handleShortcuts();
+	void applyWindowMode(WindowMode mode);
 	void updateWindowTitle();
 	void *nativeWindowHandle() const;
 
@@ -112,12 +126,17 @@ class EditorApp
 	void syncExportBufferFromSettings();
 
 	void enableFullTitleBarDockDrag();
+	void checkChildBlankRightClick(const std::string &moduleId);
 	void drawPanelBlankContextMenu(const std::string &moduleId, const std::function<void()> &extraItems = {});
+	void drawDeleteModalFooter(bool &outCancel, bool &outConfirm);
+	void drawAssetTypeIcon(AssetType type, bool isFolder, float size, const ImVec2 &screenPos, ImDrawList *dl) const;
+	void drawAssetTypeIconInline(AssetType type, bool isFolder, float size) const;
 	void openDeleteProjectModal(const std::string &name, const std::string &path);
 	void openDeleteEntityModal(Entity entity);
 	void openAddScriptModal(Entity entity);
 	void renderEntityContextMenuItems(const std::string &scope, Entity target);
 	std::vector<Entity> collectWorldEntitiesAt(const Vec2 &worldPos) const;
+	void focusViewportOnSelection();
 	void drawViewportRulersAndGrid(const Vec2 &imgMin, const Vec2 &avail, const Vec2 &fbScale);
 	void drawViewportGizmoOverlay(const Vec2 &imgMin, const Vec2 &avail, const Vec2 &fbScale);
 
@@ -126,11 +145,12 @@ class EditorApp
 	void drawViewportPanel();
 	void drawHierarchyPanel();
 	void drawInspectorPanel();
-	void drawAssetBrowserPanel();
+	void drawFileSystemPanel();
 	void drawConsolePanel();
 	void drawProfilerPanel();
 	void drawAudioDebugPanel();
 	void drawRenderDebugPanel();
+	void drawTimelinePanel();
 
 	void drawNewProjectModal();
 	void drawSettingsModal();
@@ -143,8 +163,18 @@ class EditorApp
 	void drawDeleteProjectModal();
 	void drawDeleteEntityModal();
 	void drawAddScriptModal();
+	void drawDeleteFileModal();
+	void drawCreateFsItemModal();
+	void drawTexturePreviewModal();
+	void drawVideoPreviewModal();
+
+	void navigateFsTo(const std::string &dirVirtualPath, bool recordHistory = true);
+	void openFsPathAction(const std::string &virtualPath, bool isDirectory);
+	void requestDeleteFsPaths(const std::vector<std::string> &paths);
+	void pasteFsClipboard(const std::string &destDir);
 
 	bool drawEyeIconButton(const char *id, bool visible, float heightPx, const char *tooltip);
+	bool drawWindowCloseButton(const char *id, float btnW, float btnH, const char *tooltip);
 
 	EditorSession session_;
 	EditorSettings settings_;
@@ -166,6 +196,8 @@ class EditorApp
 	uint32 desiredVpH_ = 600;
 	bool dockLayoutInitialized_ = false;
 	bool resetDockRequested_ = false;
+	bool focusConsoleTabNextFrame_ = false;
+	bool fsCollapseAllRequested_ = false;
 	bool autoScrollConsole_ = true;
 
 	EditorMode mode_ = EditorMode::PROJECT_MANAGER;
@@ -188,6 +220,14 @@ class EditorApp
 
 	// Viewport interaction state
 	bool gizmoDragging_ = false;
+	GizmoAxis gizmoActiveAxis_ = GizmoAxis::NONE;
+	GizmoAxis gizmoHoveredAxis_ = GizmoAxis::NONE;
+	bool viewportSnapToGrid_ = false;
+	float viewportSnapStep_ = 16.0f;
+	Entity viewportHoveredEntity_ = INVALID_ENTITY;
+	Vec2 viewportMouseWorld_{ 0.0f, 0.0f };
+	bool viewportMouseInside_ = false;
+	float lastVpToolbarH_ = 0.0f;
 	Vec2 gizmoDragStartWorld_{ 0.0f, 0.0f };
 	Transform2DComponent gizmoStartTransform_{};
 	Vec2 rightClickLastScreen_{ -1000.0f, -1000.0f };
@@ -287,6 +327,44 @@ class EditorApp
 	Entity renameEntityTarget_ = INVALID_ENTITY;
 	char renameEntityBuf_[128] = "";
 	bool openRenameEntityPopup_ = false;
+	std::string pendingBlankCtxModule_;
+
+	// Explorer-style File System panel state
+	std::string fsCurrentDir_;
+	std::vector<std::string> fsBackHistory_;
+	std::vector<std::string> fsForwardHistory_;
+	std::vector<std::string> fsSelectedPaths_;
+	std::string fsLastClickedPath_;
+	std::vector<std::string> fsClipboardPaths_;
+	bool fsClipboardIsCut_ = false;
+	bool fsTreeSyncNeeded_ = false;
+	std::unordered_set<std::string> fsExpandedSet_;
+
+	bool showDeleteFsModal_ = false;
+	bool openDeleteFsPopup_ = false;
+	std::vector<std::string> deleteFsTargets_;
+
+	bool showCreateFsModal_ = false;
+	bool openCreateFsPopup_ = false;
+	bool createFsIsFolder_ = true;
+	std::string createFsParentDir_;
+	char createFsNameBuf_[128] = "";
+	std::string createFsError_;
+
+	bool showTexPreviewModal_ = false;
+	bool openTexPreviewPopup_ = false;
+	std::string texPreviewPath_;
+	Texture2D texPreviewGpu_;
+
+	bool showVideoPreviewModal_ = false;
+	bool openVideoPreviewPopup_ = false;
+	std::string videoPreviewPath_;
+	VideoPlayer videoPreviewPlayer_;
+
+	// Timeline editor state
+	int timelineSelectedTrack_ = 0;
+	int timelineSelectedKey_ = -1;
+	int timelineDraggingKey_ = -1;
 };
 
 }

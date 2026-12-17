@@ -846,6 +846,113 @@ int ed_stepSim(lua_State *L)
 	return 0;
 }
 
+int ed_fsList(lua_State *L)
+{
+	auto *s = getSession(L);
+	lua_newtable(L);
+	if (!s)
+		return 1;
+	const char *dir = luaL_optstring(L, 1, "");
+	const auto entries = s->vfs().listDirectory(dir);
+	for (size_t i = 0; i < entries.size(); ++i)
+	{
+		lua_newtable(L);
+		lua_pushstring(L, entries[i].name.c_str());
+		lua_setfield(L, -2, "name");
+		lua_pushstring(L, entries[i].virtualPath.c_str());
+		lua_setfield(L, -2, "path");
+		lua_pushboolean(L, entries[i].isDirectory ? 1 : 0);
+		lua_setfield(L, -2, "isDirectory");
+		lua_pushinteger(L, static_cast<lua_Integer>(entries[i].fileSize));
+		lua_setfield(L, -2, "size");
+		lua_rawseti(L, -2, static_cast<lua_Integer>(i + 1));
+	}
+	return 1;
+}
+
+int ed_fsCreateFolder(lua_State *L)
+{
+	auto *s = getSession(L);
+	const char *vpath = luaL_checkstring(L, 1);
+	if (!s)
+	{
+		lua_pushboolean(L, 0);
+		lua_pushstring(L, "No session");
+		return 2;
+	}
+	const FileOpResult r = s->createFolder(vpath);
+	lua_pushboolean(L, r.success ? 1 : 0);
+	lua_pushstring(L, r.success ? r.resultPath.c_str() : r.errorMessage.c_str());
+	return 2;
+}
+
+int ed_fsCreateFile(lua_State *L)
+{
+	auto *s = getSession(L);
+	const char *vpath = luaL_checkstring(L, 1);
+	const char *content = luaL_optstring(L, 2, "");
+	if (!s)
+	{
+		lua_pushboolean(L, 0);
+		lua_pushstring(L, "No session");
+		return 2;
+	}
+	const FileOpResult r = s->createFile(vpath, content);
+	lua_pushboolean(L, r.success ? 1 : 0);
+	lua_pushstring(L, r.success ? r.resultPath.c_str() : r.errorMessage.c_str());
+	return 2;
+}
+
+int ed_fsMove(lua_State *L)
+{
+	auto *s = getSession(L);
+	const char *src = luaL_checkstring(L, 1);
+	const char *dst = luaL_checkstring(L, 2);
+	if (!s)
+	{
+		lua_pushboolean(L, 0);
+		lua_pushstring(L, "No session");
+		return 2;
+	}
+	const FileOpResult r = s->movePath(src, dst);
+	lua_pushboolean(L, r.success ? 1 : 0);
+	lua_pushstring(L, r.success ? r.resultPath.c_str() : r.errorMessage.c_str());
+	return 2;
+}
+
+int ed_fsCopy(lua_State *L)
+{
+	auto *s = getSession(L);
+	const char *src = luaL_checkstring(L, 1);
+	const char *dst = luaL_checkstring(L, 2);
+	if (!s)
+	{
+		lua_pushboolean(L, 0);
+		lua_pushstring(L, "No session");
+		return 2;
+	}
+	const FileOpResult r = s->copyPath(src, dst);
+	lua_pushboolean(L, r.success ? 1 : 0);
+	lua_pushstring(L, r.success ? r.resultPath.c_str() : r.errorMessage.c_str());
+	return 2;
+}
+
+int ed_fsDelete(lua_State *L)
+{
+	auto *s = getSession(L);
+	const char *vpath = luaL_checkstring(L, 1);
+	if (!s)
+	{
+		lua_pushboolean(L, 0);
+		lua_pushstring(L, "No session");
+		return 2;
+	}
+	const FileOpResult r = s->deletePath(vpath);
+	lua_pushboolean(L, r.success ? 1 : 0);
+	lua_pushstring(L, r.success ? r.resultPath.c_str() : r.errorMessage.c_str());
+	return 2;
+}
+
 }
 
 ///////////////////////////////////////////////////////////
@@ -915,6 +1022,12 @@ bool EditorLuaRunner::executeString(EditorSession &session, const std::string &c
 		{ "generateWav",          ed_generateWav          },
 		{ "exportGame",           ed_exportGame           },
 		{ "stepSimulation",       ed_stepSim              },
+		{ "fsList",               ed_fsList               },
+		{ "fsCreateFolder",       ed_fsCreateFolder       },
+		{ "fsCreateFile",         ed_fsCreateFile         },
+		{ "fsMove",               ed_fsMove               },
+		{ "fsCopy",               ed_fsCopy               },
+		{ "fsDelete",             ed_fsDelete             },
 		{ nullptr,                nullptr                 }
 	};
 

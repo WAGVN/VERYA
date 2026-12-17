@@ -305,4 +305,63 @@ std::vector<std::string> ArchiveMount::listFiles(const std::string &prefix) cons
 	return archive_.listPaths(prefix);
 }
 
+std::vector<VfsDirEntry> ArchiveMount::listDirectory(const std::string &dirVirtualPath, bool includeMeta) const
+{
+	std::vector<VfsDirEntry> result;
+	const std::string normDir = VFS::normalizePath(dirVirtualPath);
+	if (!VFS::isSafeRelativePath(normDir, true))
+		return result;
+
+	const std::string prefix = normDir.empty() ? std::string() : (normDir + "/");
+	std::unordered_map<std::string, VfsDirEntry> byName;
+
+	for (const auto &kv : archive_.entries())
+	{
+		const std::string &vpath = kv.first;
+		if (!prefix.empty() && vpath.rfind(prefix, 0) != 0)
+			continue;
+
+		const std::string rem = prefix.empty() ? vpath : vpath.substr(prefix.size());
+		if (rem.empty())
+			continue;
+
+		const size_t slash = rem.find('/');
+		if (slash == std::string::npos)
+		{
+			if (!includeMeta && rem.size() > 5 && rem.compare(rem.size() - 5, 5, ".meta") == 0)
+				continue;
+			VfsDirEntry entry;
+			entry.name = rem;
+			entry.virtualPath = vpath;
+			entry.isDirectory = false;
+			entry.fileSize = kv.second.rawSize;
+			byName[entry.name] = std::move(entry);
+		}
+		else
+		{
+			const std::string dirName = rem.substr(0, slash);
+			if (byName.find(dirName) == byName.end())
+			{
+				VfsDirEntry entry;
+				entry.name = dirName;
+				entry.virtualPath = prefix.empty() ? dirName : (prefix + dirName);
+				entry.isDirectory = true;
+				entry.fileSize = 0;
+				byName[dirName] = std::move(entry);
+			}
+		}
+	}
+
+	result.reserve(byName.size());
+	for (auto &kv : byName)
+		result.push_back(std::move(kv.second));
+
+	std::sort(result.begin(), result.end(), [](const VfsDirEntry &a, const VfsDirEntry &b) {
+		if (a.isDirectory != b.isDirectory)
+			return a.isDirectory > b.isDirectory;
+		return a.name < b.name;
+	});
+	return result;
+}
+
 }

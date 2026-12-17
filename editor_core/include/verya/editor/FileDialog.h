@@ -59,11 +59,17 @@ class FileDialog
 	    const std::string &initialDir = "",
 	    void *ownerNativeWindow = nullptr);
 
-	/// Standard filter list for asset importing (images/audio/tilemaps/scripts/fonts/all)
+	/// Standard filter list for asset importing (images/audio/video/tilemaps/scripts/fonts/all)
 	static std::vector<FileFilter> assetImportFilters(bool chinese = false);
 
 	/// Standard filter list for Verya scenes (.vscene)
 	static std::vector<FileFilter> sceneFilters(bool chinese = false);
+
+	/// Opens OS file explorer highlighting path (no-op returning true in headless mode)
+	static bool revealInExplorer(const std::string &path);
+
+	/// Opens path with the OS default associated application (no-op returning true in headless mode)
+	static bool openWithDefaultApp(const std::string &path);
 
 	/// Enables/disables headless bypass (returns cancelled cleanly when true without blocking)
 	static void setHeadlessMode(bool enabled);

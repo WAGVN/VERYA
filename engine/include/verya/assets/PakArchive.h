@@ -60,6 +60,7 @@ class ArchiveMount final : public IVfsMount
 	bool exists(const std::string &virtualPath) const override;
 	bool readBytes(const std::string &virtualPath, std::vector<uint8> &outBytes) const override;
 	std::vector<std::string> listFiles(const std::string &prefix = "") const override;
+	std::vector<VfsDirEntry> listDirectory(const std::string &dirVirtualPath = "", bool includeMeta = false) const override;
 
   private:
 	PakArchive archive_;

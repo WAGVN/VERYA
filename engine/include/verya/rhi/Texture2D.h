@@ -42,6 +42,12 @@ class Texture2D
 	    TextureFilter filter = TextureFilter::LINEAR,
 	    const std::string &debugName = "Texture2D_R8");
 
+	/// Updates an existing RGBA8_UNORM texture in-place without recreating GPU handle
+	bool updateRGBA8(
+	    nvrhi::IDevice *device,
+	    nvrhi::ICommandList *cmdList,
+	    const uint8 *pixels);
+
 	/// Updates an existing R8_UNORM texture in-place without recreating GPU handle
 	bool updateR8(
 	    nvrhi::IDevice *device,

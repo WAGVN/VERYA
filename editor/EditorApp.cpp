@@ -13,6 +13,7 @@
 #include <imgui_internal.h>
 #include <nvrhi/utils.h>
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -165,6 +166,7 @@ int EditorApp::run(int argc, char **argv)
 	std::string screenshotPath;
 	bool noVsync = false;
 	bool startFullscreen = false;
+	bool startBorderless = false;
 	bool forceOpenSettings = false;
 	bool forceOpenNewProject = false;
 	bool hasLangArg = false;
@@ -201,6 +203,10 @@ int EditorApp::run(int argc, char **argv)
 		else if (arg == "--fullscreen")
 		{
 			startFullscreen = true;
+		}
+		else if (arg == "--borderless")
+		{
+			startBorderless = true;
 		}
 		else if (arg == "--open-settings")
 		{
@@ -282,11 +288,18 @@ int EditorApp::run(int argc, char **argv)
 	winDesc.width = 1440;
 	winDesc.height = 900;
 	winDesc.visible = (smokeFrames < 0);
+	if (smokeFrames < 0)
+	{
+		if (startFullscreen)
+			winDesc.mode = WindowMode::FULLSCREEN;
+		else if (startBorderless)
+			winDesc.mode = WindowMode::BORDERLESS;
+		else
+			winDesc.mode = Window::modeFromString(settings_.data().windowMode);
+	}
 	if (!window_.create(winDesc))
 		return 1;
 	updateWindowTitle();
-	if (startFullscreen)
-		window_.setFullscreen(true);
 
 	float scaleX = 1.0f;
 	float scaleY = 1.0f;
@@ -413,6 +426,9 @@ int EditorApp::run(int argc, char **argv)
 				else
 					session_.scene().updateWorldTransforms();
 
+				if (showVideoPreviewModal_ && videoPreviewPlayer_.isLoaded())
+					videoPreviewPlayer_.update(dt);
+
 				const bool dirtyNow = session_.hasUnsavedChanges();
 				if (dirtyNow != hasPersistedDirtyState_)
 				{
@@ -449,11 +465,17 @@ int EditorApp::run(int argc, char **argv)
 				drawViewportPanel();
 				drawHierarchyPanel();
 				drawInspectorPanel();
-				drawAssetBrowserPanel();
+				drawFileSystemPanel();
 				drawConsolePanel();
 				drawProfilerPanel();
 				drawAudioDebugPanel();
 				drawRenderDebugPanel();
+				drawTimelinePanel();
+				if (focusConsoleTabNextFrame_)
+				{
+					ImGui::SetWindowFocus((Localization::instance().get("panel.console") + "###Console").c_str());
+					focusConsoleTabNextFrame_ = false;
+				}
 			}
 
 			drawNewProjectModal();
@@ -467,12 +489,22 @@ int EditorApp::run(int argc, char **argv)
 			drawDeleteProjectModal();
 			drawDeleteEntityModal();
 			drawAddScriptModal();
+			drawDeleteFileModal();
+			drawCreateFsItemModal();
+			drawTexturePreviewModal();
+			drawVideoPreviewModal();
 
 			ImGui::Render();
 
 			if (!window_.isMinimized() && rhi_.beginFrame())
 			{
 				auto *cmd = rhi_.commandList();
+				if (mode_ == EditorMode::WORKSPACE)
+				{
+					session_.videos().uploadAndSubmit(session_.scene(), rhi_.device(), cmd, pipeline_.renderer(), editorCamera_, false);
+					if (showVideoPreviewModal_ && videoPreviewPlayer_.isLoaded())
+						videoPreviewPlayer_.uploadFrameToTexture(rhi_.device(), cmd);
+				}
 				cmd->open();
 
 				if (mode_ == EditorMode::WORKSPACE)
@@ -488,6 +520,7 @@ int EditorApp::run(int argc, char **argv)
 					frameCbs.bypassPostProcess = bypassPostProcess_;
 					frameCbs.submitExtraWorld = [this](Renderer2D &r) {
 						submitEditorTilemaps();
+						session_.videos().uploadAndSubmit(session_.scene(), nullptr, nullptr, r, editorCamera_, true);
 						session_.particles().submit(session_.scene(), r, [this](const AssetRef &a, const AssetRef &n) {
 							return resolveEditorTexture(a, n);
 						});
@@ -542,6 +575,9 @@ int EditorApp::run(int argc, char **argv)
 		}
 
 		rhi_.waitIdle();
+		session_.videos().clear();
+		videoPreviewPlayer_.close();
+		texPreviewGpu_ = Texture2D();
 		if (videoRecorder_.isRecording())
 			videoRecorder_.stop();
 		tilemapCache_.clear();
@@ -567,14 +603,29 @@ int EditorApp::run(int argc, char **argv)
 void EditorApp::initRegistries()
 {
 	moduleRegistry_.registerModule({ "hierarchy", "panel.hierarchy", "left_top", true, true });
-	moduleRegistry_.registerModule({ "assets", "panel.assets", "left_bot", true, true });
+	moduleRegistry_.registerModule({ "assets", "panel.filesystem", "left_bot", true, true });
 	moduleRegistry_.registerModule({ "viewport", "panel.viewport", "center_top", true, true });
 	moduleRegistry_.registerModule({ "console", "panel.console", "center_bot", true, true });
 	moduleRegistry_.registerModule({ "inspector", "panel.inspector", "right_top", true, true });
-	moduleRegistry_.registerModule({ "profiler", "panel.profiler", "right_bot", true, true });
-	moduleRegistry_.registerModule({ "audio_debug", "panel.audio_debug", "right_bot", false, true });
-	moduleRegistry_.registerModule({ "render_debug", "panel.render_debug", "right_bot", false, true });
+	moduleRegistry_.registerModule({ "profiler", "panel.profiler", "center_bot", true, true });
+	moduleRegistry_.registerModule({ "audio_debug", "panel.audio_debug", "center_bot", true, true });
+	moduleRegistry_.registerModule({ "render_debug", "panel.render_debug", "center_bot", false, true });
+	moduleRegistry_.registerModule({ "timeline", "panel.timeline", "center_bot", true, true });
 	moduleRegistry_.importVisibilityMap(settings_.data().moduleVisibility);
+	if (settings_.data().layoutSchemaVersion < EditorSettings::CURRENT_LAYOUT_SCHEMA_VERSION)
+	{
+		moduleRegistry_.setVisible("audio_debug", true);
+		moduleRegistry_.setVisible("timeline", true);
+		moduleRegistry_.setVisible("profiler", true);
+		settings_.data().moduleVisibility = moduleRegistry_.exportVisibilityMap();
+		settings_.data().layoutSchemaVersion = EditorSettings::CURRENT_LAYOUT_SCHEMA_VERSION;
+		settings_.save();
+		resetDockRequested_ = true;
+	}
+
+	fsExpandedSet_.clear();
+	for (const std::string &d : settings_.data().fsExpandedDirs)
+		fsExpandedSet_.insert(d);
 
 	shortcutRegistry_.registerAction("play_toggle", "shortcut.play_toggle", "F5");
 	shortcutRegistry_.registerAction("stop", "shortcut.stop", "Shift+F5");
@@ -773,6 +824,8 @@ void EditorApp::applyUiScale()
 
 void EditorApp::pollContentScale()
 {
+	if (window_.isMinimized())
+		return;
 	float sx = 1.0f;
 	float sy = 1.0f;
 	window_.contentScale(sx, sy);
@@ -825,11 +878,18 @@ bool EditorApp::isChordTriggered(const KeyChord &chord) const
 	return anyPressed;
 }
 
+void EditorApp::applyWindowMode(WindowMode mode)
+{
+	window_.setWindowMode(mode);
+	settings_.data().windowMode = Window::modeToString(window_.windowMode());
+	settings_.save();
+}
+
 void EditorApp::handleShortcuts()
 {
 	ImGuiIO &io = ImGui::GetIO();
 	if (ImGui::IsKeyPressed(ImGuiKey_F11, false))
-		window_.toggleFullscreen();
+		applyWindowMode(window_.windowMode() == WindowMode::WINDOWED ? WindowMode::BORDERLESS : WindowMode::WINDOWED);
 
 	if (io.WantTextInput || !capturingShortcutId_.empty())
 		return;
@@ -897,8 +957,7 @@ void EditorApp::handleShortcuts()
 		}
 		else if (triggered("reset_camera"))
 		{
-			editorCamera_.setPosition(Vec2(0.0f));
-			editorCamera_.setZoom(1.0f);
+			focusViewportOnSelection();
 		}
 		else if (triggered("duplicate_entity") && session_.selectedEntity().isValid())
 		{
@@ -975,29 +1034,27 @@ void EditorApp::setupDefaultDockLayout(uint32 dockspaceId)
 	ImGui::DockBuilderSetNodeSize(id, vp->WorkSize);
 
 	ImGuiID dockMain = id;
-	ImGuiID dockLeft = ImGui::DockBuilderSplitNode(dockMain, ImGuiDir_Left, 0.21f, nullptr, &dockMain);
-	ImGuiID dockRight = ImGui::DockBuilderSplitNode(dockMain, ImGuiDir_Right, 0.28f, nullptr, &dockMain);
+	ImGuiID dockLeft = ImGui::DockBuilderSplitNode(dockMain, ImGuiDir_Left, 0.24f, nullptr, &dockMain);
+	ImGuiID dockRight = ImGui::DockBuilderSplitNode(dockMain, ImGuiDir_Right, 0.25f, nullptr, &dockMain);
 	ImGuiID dockLeftTop = 0;
 	ImGuiID dockLeftBot = 0;
-	ImGui::DockBuilderSplitNode(dockLeft, ImGuiDir_Down, 0.42f, &dockLeftBot, &dockLeftTop);
-
-	ImGuiID dockRightTop = 0;
-	ImGuiID dockRightBot = 0;
-	ImGui::DockBuilderSplitNode(dockRight, ImGuiDir_Down, 0.36f, &dockRightBot, &dockRightTop);
+	ImGui::DockBuilderSplitNode(dockLeft, ImGuiDir_Down, 0.52f, &dockLeftBot, &dockLeftTop);
 
 	ImGuiID dockCenterTop = 0;
 	ImGuiID dockCenterBot = 0;
-	ImGui::DockBuilderSplitNode(dockMain, ImGuiDir_Down, 0.26f, &dockCenterBot, &dockCenterTop);
+	ImGui::DockBuilderSplitNode(dockMain, ImGuiDir_Down, 0.28f, &dockCenterBot, &dockCenterTop);
 
 	ImGui::DockBuilderDockWindow((loc.get("panel.hierarchy") + "###Hierarchy").c_str(), dockLeftTop);
-	ImGui::DockBuilderDockWindow((loc.get("panel.assets") + "###Assets").c_str(), dockLeftBot);
+	ImGui::DockBuilderDockWindow((loc.get("panel.filesystem") + "###Assets").c_str(), dockLeftBot);
 	ImGui::DockBuilderDockWindow((loc.get("panel.viewport") + "###Viewport").c_str(), dockCenterTop);
 	ImGui::DockBuilderDockWindow((loc.get("panel.console") + "###Console").c_str(), dockCenterBot);
-	ImGui::DockBuilderDockWindow((loc.get("panel.inspector") + "###Inspector").c_str(), dockRightTop);
-	ImGui::DockBuilderDockWindow((loc.get("panel.profiler") + "###Profiler").c_str(), dockRightBot);
-	ImGui::DockBuilderDockWindow((loc.get("panel.audio_debug") + "###AudioDebug").c_str(), dockRightBot);
-	ImGui::DockBuilderDockWindow((loc.get("panel.render_debug") + "###RenderDebug").c_str(), dockRightBot);
+	ImGui::DockBuilderDockWindow((loc.get("panel.audio_debug") + "###AudioDebug").c_str(), dockCenterBot);
+	ImGui::DockBuilderDockWindow((loc.get("panel.timeline") + "###Timeline").c_str(), dockCenterBot);
+	ImGui::DockBuilderDockWindow((loc.get("panel.profiler") + "###Profiler").c_str(), dockCenterBot);
+	ImGui::DockBuilderDockWindow((loc.get("panel.render_debug") + "###RenderDebug").c_str(), dockCenterBot);
+	ImGui::DockBuilderDockWindow((loc.get("panel.inspector") + "###Inspector").c_str(), dockRight);
 	ImGui::DockBuilderFinish(id);
+	focusConsoleTabNextFrame_ = true;
 }
 
 void EditorApp::ensureViewportRenderTargets(uint32 w, uint32 h)
@@ -1084,9 +1141,16 @@ void EditorApp::enterWorkspaceWithProject(const std::string &dir)
 		return;
 	}
 	rhi_.waitIdle();
+	videoPreviewPlayer_.close();
+	texPreviewGpu_ = Texture2D();
 	tilemapCache_.clear();
 	assetManager_.clear();
 	selectedAssetPath_.clear();
+	fsCurrentDir_.clear();
+	fsBackHistory_.clear();
+	fsForwardHistory_.clear();
+	fsSelectedPaths_.clear();
+	fsLastClickedPath_.clear();
 	assetFeedbackMsg_.clear();
 	launcherError_.clear();
 
@@ -1131,6 +1195,9 @@ void EditorApp::executePendingAction(PendingAction action, const std::string &ta
 			break;
 		case PendingAction::RETURN_TO_LAUNCHER:
 			rhi_.waitIdle();
+			session_.videos().clear();
+			videoPreviewPlayer_.close();
+			texPreviewGpu_ = Texture2D();
 			if (videoRecorder_.isRecording())
 				videoRecorder_.stop();
 			tilemapCache_.clear();
@@ -1386,10 +1453,27 @@ void EditorApp::enableFullTitleBarDockDrag()
 		ImGui::StartMouseMovingWindowOrNode(win, win->DockNode, true);
 }
 
+void EditorApp::checkChildBlankRightClick(const std::string &moduleId)
+{
+	if (ImGui::IsWindowHovered() && !ImGui::IsAnyItemHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Right))
+		pendingBlankCtxModule_ = moduleId;
+}
+
 void EditorApp::drawPanelBlankContextMenu(const std::string &moduleId, const std::function<void()> &extraItems)
 {
 	auto &loc = Localization::instance();
-	if (ImGui::BeginPopupContextWindow(("##PanelBlankCtx_" + moduleId).c_str(), ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems))
+	const std::string popupId = "##PanelBlankCtx_" + moduleId;
+	if (pendingBlankCtxModule_ == moduleId)
+	{
+		ImGui::OpenPopup(popupId.c_str());
+		pendingBlankCtxModule_.clear();
+	}
+	else if (ImGui::IsWindowHovered() && !ImGui::IsAnyItemHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Right))
+	{
+		ImGui::OpenPopup(popupId.c_str());
+	}
+
+	if (ImGui::BeginPopup(popupId.c_str()))
 	{
 		if (extraItems)
 		{
@@ -1402,6 +1486,129 @@ void EditorApp::drawPanelBlankContextMenu(const std::string &moduleId, const std
 			saveModuleVisibilitySettings();
 		}
 		ImGui::EndPopup();
+	}
+}
+
+void EditorApp::drawDeleteModalFooter(bool &outCancel, bool &outConfirm)
+{
+	outCancel = false;
+	outConfirm = false;
+	auto &loc = Localization::instance();
+	const std::string &cancelLbl = loc.get("action.cancel");
+	const std::string &delLbl = loc.get("action.delete");
+	const ImGuiStyle &st = ImGui::GetStyle();
+	const float cancelW = ImGui::CalcTextSize(cancelLbl.c_str()).x + st.FramePadding.x * 2.0f;
+	const float delW = ImGui::CalcTextSize(delLbl.c_str()).x + st.FramePadding.x * 2.0f;
+	const float groupW = cancelW + st.ItemSpacing.x + delW;
+	const float availW = ImGui::GetContentRegionAvail().x;
+	if (availW > groupW)
+		ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (availW - groupW));
+
+	if (ImGui::Button(cancelLbl.c_str(), ImVec2(cancelW, 0.0f)))
+		outCancel = true;
+	ImGui::SameLine();
+	pushAccentButtonStyle(dangerColor_);
+	if (ImGui::Button(delLbl.c_str(), ImVec2(delW, 0.0f)))
+		outConfirm = true;
+	popAccentButtonStyle();
+
+	if (ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+		outCancel = true;
+	if (!ImGui::GetIO().WantTextInput && (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)))
+		outConfirm = true;
+}
+
+void EditorApp::drawAssetTypeIcon(AssetType type, bool isFolder, float size, const ImVec2 &screenPos, ImDrawList *dl) const
+{
+	if (!dl)
+		return;
+	const float s = std::max(10.0f, size);
+	const ImVec2 p0(screenPos.x, screenPos.y);
+	const ImVec2 p1(screenPos.x + s, screenPos.y + s);
+
+	if (isFolder)
+	{
+		const ImU32 folderCol = IM_COL32(236, 186, 68, 255);
+		const ImU32 tabCol = IM_COL32(204, 152, 46, 255);
+		dl->AddRectFilled(ImVec2(p0.x + s * 0.08f, p0.y + s * 0.18f), ImVec2(p0.x + s * 0.48f, p0.y + s * 0.36f), tabCol, 2.0f);
+		dl->AddRectFilled(ImVec2(p0.x + s * 0.08f, p0.y + s * 0.28f), ImVec2(p0.x + s * 0.92f, p0.y + s * 0.86f), folderCol, 2.5f);
+		return;
+	}
+
+	ImU32 col = IM_COL32(150, 160, 178, 255);
+	switch (type)
+	{
+		case AssetType::TEXTURE: col = IM_COL32(78, 178, 245, 255); break;
+		case AssetType::AUDIO: col = IM_COL32(94, 212, 132, 255); break;
+		case AssetType::SCRIPT: col = IM_COL32(240, 166, 66, 255); break;
+		case AssetType::SCENE: col = IM_COL32(176, 128, 246, 255); break;
+		case AssetType::PREFAB: col = IM_COL32(84, 214, 214, 255); break;
+		case AssetType::TILEMAP: col = IM_COL32(172, 212, 78, 255); break;
+		case AssetType::FONT: col = IM_COL32(235, 118, 156, 255); break;
+		case AssetType::ATLAS: col = IM_COL32(126, 156, 245, 255); break;
+		case AssetType::VIDEO: col = IM_COL32(242, 98, 98, 255); break;
+		case AssetType::UNKNOWN:
+		default: col = IM_COL32(142, 150, 165, 255); break;
+	}
+
+	const ImVec2 doc0(p0.x + s * 0.16f, p0.y + s * 0.10f);
+	const ImVec2 doc1(p0.x + s * 0.84f, p0.y + s * 0.90f);
+	dl->AddRect(doc0, doc1, col, 2.0f, 1.4f, ImDrawFlags_None);
+
+	const ImVec2 c((p0.x + p1.x) * 0.5f, (p0.y + p1.y) * 0.5f);
+	switch (type)
+	{
+		case AssetType::TEXTURE:
+			dl->AddTriangleFilled(ImVec2(c.x - s * 0.22f, doc1.y - s * 0.12f), ImVec2(c.x - s * 0.04f, c.y - s * 0.02f), ImVec2(c.x + s * 0.14f, doc1.y - s * 0.12f), col);
+			dl->AddCircleFilled(ImVec2(c.x + s * 0.14f, c.y - s * 0.16f), s * 0.09f, col);
+			break;
+		case AssetType::AUDIO:
+			dl->AddCircleFilled(ImVec2(c.x - s * 0.10f, c.y + s * 0.14f), s * 0.09f, col);
+			dl->AddLine(ImVec2(c.x - s * 0.02f, c.y + s * 0.14f), ImVec2(c.x - s * 0.02f, c.y - s * 0.18f), col, 1.6f);
+			dl->AddLine(ImVec2(c.x - s * 0.02f, c.y - s * 0.18f), ImVec2(c.x + s * 0.16f, c.y - s * 0.12f), col, 1.6f);
+			break;
+		case AssetType::SCRIPT:
+			dl->AddLine(ImVec2(c.x - s * 0.18f, c.y), ImVec2(c.x - s * 0.04f, c.y - s * 0.14f), col, 1.5f);
+			dl->AddLine(ImVec2(c.x - s * 0.18f, c.y), ImVec2(c.x - s * 0.04f, c.y + s * 0.14f), col, 1.5f);
+			dl->AddLine(ImVec2(c.x + s * 0.18f, c.y), ImVec2(c.x + s * 0.04f, c.y - s * 0.14f), col, 1.5f);
+			dl->AddLine(ImVec2(c.x + s * 0.18f, c.y), ImVec2(c.x + s * 0.04f, c.y + s * 0.14f), col, 1.5f);
+			break;
+		case AssetType::SCENE:
+			dl->AddRect(ImVec2(c.x - s * 0.18f, c.y - s * 0.16f), ImVec2(c.x + s * 0.18f, c.y + s * 0.16f), col, 1.0f, 1.3f, ImDrawFlags_None);
+			dl->AddCircleFilled(c, s * 0.08f, col);
+			break;
+		case AssetType::PREFAB:
+			dl->AddQuadFilled(ImVec2(c.x, c.y - s * 0.22f), ImVec2(c.x + s * 0.20f, c.y), ImVec2(c.x, c.y + s * 0.22f), ImVec2(c.x - s * 0.20f, c.y), col);
+			break;
+		case AssetType::TILEMAP:
+		case AssetType::ATLAS:
+			dl->AddLine(ImVec2(c.x - s * 0.18f, c.y), ImVec2(c.x + s * 0.18f, c.y), col, 1.2f);
+			dl->AddLine(ImVec2(c.x, c.y - s * 0.18f), ImVec2(c.x, c.y + s * 0.18f), col, 1.2f);
+			break;
+		case AssetType::FONT:
+			dl->AddLine(ImVec2(c.x - s * 0.16f, c.y - s * 0.16f), ImVec2(c.x + s * 0.16f, c.y - s * 0.16f), col, 1.6f);
+			dl->AddLine(ImVec2(c.x, c.y - s * 0.16f), ImVec2(c.x, c.y + s * 0.20f), col, 1.6f);
+			break;
+		case AssetType::VIDEO:
+			dl->AddTriangleFilled(ImVec2(c.x - s * 0.12f, c.y - s * 0.18f), ImVec2(c.x - s * 0.12f, c.y + s * 0.18f), ImVec2(c.x + s * 0.18f, c.y), col);
+			break;
+		case AssetType::UNKNOWN:
+		default:
+			dl->AddCircleFilled(ImVec2(c.x, c.y + s * 0.14f), s * 0.06f, col);
+			dl->AddLine(ImVec2(c.x, c.y - s * 0.18f), ImVec2(c.x, c.y + s * 0.02f), col, 1.6f);
+			break;
+	}
+}
+
+void EditorApp::drawAssetTypeIconInline(AssetType type, bool isFolder, float size) const
+{
+	const ImVec2 pos = ImGui::GetCursorScreenPos();
+	ImGui::Dummy(ImVec2(size, size));
+	drawAssetTypeIcon(type, isFolder, size, pos, ImGui::GetWindowDrawList());
+	if (ImGui::IsItemHovered())
+	{
+		const std::string key = isFolder ? "asset.type.folder" : (std::string("asset.type.") + AssetMeta::typeToString(type));
+		ImGui::SetTooltip("%s", Localization::instance().get(key).c_str());
 	}
 }
 
@@ -1532,11 +1739,33 @@ std::vector<Entity> EditorApp::collectWorldEntitiesAt(const Vec2 &worldClick) co
 	return result;
 }
 
+void EditorApp::focusViewportOnSelection()
+{
+	const Entity sel = session_.selectedEntity();
+	if (sel.isValid() && session_.scene().registry().isAlive(sel))
+	{
+		const auto &reg = session_.scene().registry();
+		if (const auto *wt = reg.tryGet<WorldTransform2DComponent>(sel))
+		{
+			editorCamera_.setPosition(wt->position);
+			if (editorCamera_.zoom() < 0.25f || editorCamera_.zoom() > 4.0f)
+				editorCamera_.setZoom(1.0f);
+			return;
+		}
+		if (const auto *tr = reg.tryGet<Transform2DComponent>(sel))
+		{
+			editorCamera_.setPosition(tr->position);
+			if (editorCamera_.zoom() < 0.25f || editorCamera_.zoom() > 4.0f)
+				editorCamera_.setZoom(1.0f);
+			return;
+		}
+	}
+	editorCamera_.setPosition(Vec2(0.0f));
+	editorCamera_.setZoom(1.0f);
+}
+
 void EditorApp::drawViewportRulersAndGrid(const Vec2 &imgMin, const Vec2 &avail, const Vec2 &fbScale)
 {
-	if (!settings_.data().showViewportGrid)
-		return;
-
 	ImDrawList *dl = ImGui::GetWindowDrawList();
 	const ImVec2 clipMax(imgMin.x + avail.x, imgMin.y + avail.y);
 	dl->PushClipRect(ImVec2(imgMin.x, imgMin.y), clipMax, true);
@@ -1558,89 +1787,184 @@ void EditorApp::drawViewportRulersAndGrid(const Vec2 &imgMin, const Vec2 &avail,
 	};
 
 	const bool isLight = (settings_.data().theme == EditorTheme::LIGHT_STUDIO);
-	const ImU32 minorGridCol = isLight ? IM_COL32(60, 75, 95, 28) : IM_COL32(190, 210, 240, 22);
-	const ImU32 axisXCol = IM_COL32(210, 78, 78, 130);
-	const ImU32 axisYCol = IM_COL32(72, 185, 98, 130);
-
-	// Square world grid (identical X/Y major step & 1:1 orthographic aspect ratio)
 	const int minX = static_cast<int>(std::floor(bounds.x / majorStep)) - 1;
 	const int maxX = static_cast<int>(std::ceil((bounds.x + bounds.w) / majorStep)) + 1;
 	const int minY = static_cast<int>(std::floor(bounds.y / majorStep)) - 1;
 	const int maxY = static_cast<int>(std::ceil((bounds.y + bounds.h) / majorStep)) + 1;
-
-	for (int gx = minX; gx <= maxX; ++gx)
-	{
-		const float wx = gx * majorStep;
-		const float sx = worldXToScreen(wx);
-		dl->AddLine(ImVec2(sx, imgMin.y), ImVec2(sx, clipMax.y), (gx == 0) ? axisYCol : minorGridCol, (gx == 0) ? 1.5f : 1.0f);
-	}
-	for (int gy = minY; gy <= maxY; ++gy)
-	{
-		const float wy = gy * majorStep;
-		const float sy = worldYToScreen(wy);
-		dl->AddLine(ImVec2(imgMin.x, sy), ImVec2(clipMax.x, sy), (gy == 0) ? axisXCol : minorGridCol, (gy == 0) ? 1.5f : 1.0f);
-	}
-
-	// Vernier-caliper Top & Left Rulers
-	const float rulerSize = 20.0f * appliedUiScale_;
-	const ImU32 rulerBg = isLight ? IM_COL32(226, 232, 242, 235) : IM_COL32(22, 26, 34, 230);
-	const ImU32 rulerBorder = isLight ? IM_COL32(165, 175, 192, 255) : IM_COL32(62, 72, 92, 255);
-	const ImU32 tickCol = isLight ? IM_COL32(55, 65, 82, 230) : IM_COL32(185, 196, 214, 220);
-	const ImU32 textCol = isLight ? IM_COL32(30, 35, 46, 255) : IM_COL32(215, 224, 238, 245);
-
-	dl->AddRectFilled(ImVec2(imgMin.x, imgMin.y), ImVec2(clipMax.x, imgMin.y + rulerSize), rulerBg);
-	dl->AddRectFilled(ImVec2(imgMin.x, imgMin.y), ImVec2(imgMin.x + rulerSize, clipMax.y), rulerBg);
-	dl->AddLine(ImVec2(imgMin.x, imgMin.y + rulerSize), ImVec2(clipMax.x, imgMin.y + rulerSize), rulerBorder, 1.0f);
-	dl->AddLine(ImVec2(imgMin.x + rulerSize, imgMin.y), ImVec2(imgMin.x + rulerSize, clipMax.y), rulerBorder, 1.0f);
-
 	const int subDiv = 5;
-	for (int gx = minX; gx <= maxX; ++gx)
+
+	if (settings_.data().showViewportGrid)
 	{
-		for (int sub = 0; sub < subDiv; ++sub)
+		const ImU32 subGridCol = isLight ? IM_COL32(60, 75, 95, 13) : IM_COL32(190, 210, 240, 10);
+		const ImU32 majorGridCol = isLight ? IM_COL32(60, 75, 95, 34) : IM_COL32(190, 210, 240, 26);
+		const ImU32 axisXCol = IM_COL32(220, 82, 82, 165);
+		const ImU32 axisYCol = IM_COL32(74, 198, 106, 165);
+
+		// Sub-grid lines (when cells are large enough on screen to avoid visual noise)
+		if (majorStep * pixelsPerUnitX >= 36.0f)
 		{
-			const float wx = (gx + static_cast<float>(sub) / subDiv) * majorStep;
-			const float sx = worldXToScreen(wx);
-			if (sx < imgMin.x + rulerSize || sx > clipMax.x)
-				continue;
-			const bool isMajor = (sub == 0);
-			const float tickH = isMajor ? (rulerSize * 0.52f) : (rulerSize * 0.24f);
-			dl->AddLine(ImVec2(sx, imgMin.y + rulerSize - tickH), ImVec2(sx, imgMin.y + rulerSize), tickCol, isMajor ? 1.3f : 1.0f);
-			if (isMajor)
+			for (int gx = minX; gx <= maxX; ++gx)
 			{
-				char numBuf[24] = {};
-				std::snprintf(numBuf, sizeof(numBuf), "%.0f", wx);
-				dl->AddText(ImVec2(sx + 3.0f, imgMin.y + 2.0f), textCol, numBuf);
+				for (int sub = 1; sub < subDiv; ++sub)
+				{
+					const float sx = worldXToScreen((gx + static_cast<float>(sub) / subDiv) * majorStep);
+					dl->AddLine(ImVec2(sx, imgMin.y), ImVec2(sx, clipMax.y), subGridCol, 1.0f);
+				}
 			}
+			for (int gy = minY; gy <= maxY; ++gy)
+			{
+				for (int sub = 1; sub < subDiv; ++sub)
+				{
+					const float sy = worldYToScreen((gy + static_cast<float>(sub) / subDiv) * majorStep);
+					dl->AddLine(ImVec2(imgMin.x, sy), ImVec2(clipMax.x, sy), subGridCol, 1.0f);
+				}
+			}
+		}
+
+		// Major grid & origin axes
+		for (int gx = minX; gx <= maxX; ++gx)
+		{
+			const float sx = worldXToScreen(gx * majorStep);
+			dl->AddLine(ImVec2(sx, imgMin.y), ImVec2(sx, clipMax.y), (gx == 0) ? axisYCol : majorGridCol, (gx == 0) ? 1.6f : 1.0f);
+		}
+		for (int gy = minY; gy <= maxY; ++gy)
+		{
+			const float sy = worldYToScreen(gy * majorStep);
+			dl->AddLine(ImVec2(imgMin.x, sy), ImVec2(clipMax.x, sy), (gy == 0) ? axisXCol : majorGridCol, (gy == 0) ? 1.6f : 1.0f);
+		}
+
+		// Origin marker
+		const ImVec2 originPt(worldXToScreen(0.0f), worldYToScreen(0.0f));
+		if (originPt.x >= imgMin.x && originPt.x <= clipMax.x && originPt.y >= imgMin.y && originPt.y <= clipMax.y)
+			dl->AddCircleFilled(originPt, 3.0f * appliedUiScale_, IM_COL32(235, 240, 250, 175));
+	}
+
+	// Primary Camera2D game-view framing guide
+	const Entity camEnt = session_.scene().findPrimaryCamera();
+	if (camEnt.isValid() && session_.scene().registry().isAlive(camEnt))
+	{
+		const auto &reg = session_.scene().registry();
+		if (const auto *cam = reg.tryGet<Camera2DComponent>(camEnt))
+		{
+			const auto *wt = reg.tryGet<WorldTransform2DComponent>(camEnt);
+			const auto *tr = reg.tryGet<Transform2DComponent>(camEnt);
+			const Vec2 camPos = wt ? wt->position : (tr ? tr->position : Vec2(0.0f));
+			const float halfW = (1280.0f * 0.5f) / std::max(0.05f, cam->zoom);
+			const float halfH = (720.0f * 0.5f) / std::max(0.05f, cam->zoom);
+			const ImVec2 cMin(worldXToScreen(camPos.x - halfW), worldYToScreen(camPos.y + halfH));
+			const ImVec2 cMax(worldXToScreen(camPos.x + halfW), worldYToScreen(camPos.y - halfH));
+			const ImU32 camCol = isLight ? IM_COL32(42, 118, 214, 150) : IM_COL32(110, 185, 255, 130);
+			dl->AddRect(cMin, cMax, camCol, 0.0f, 1.3f, ImDrawFlags_None);
+			const float badgeFontSz = ImGui::GetFontSize() * 0.78f;
+			dl->AddText(ImGui::GetFont(), badgeFontSz, ImVec2(cMin.x + 4.0f, cMin.y + 2.0f), camCol, "Camera (1280x720)");
 		}
 	}
 
-	for (int gy = minY; gy <= maxY; ++gy)
+	if (settings_.data().showViewportGrid)
 	{
-		for (int sub = 0; sub < subDiv; ++sub)
+		// Vernier-caliper Top & Left Rulers with dedicated corner cap & non-overflowing left labels
+		const float rulerFontSz = std::max(10.0f, ImGui::GetFontSize() * 0.76f);
+		const float topRulerH = std::max(18.0f * appliedUiScale_, rulerFontSz + 6.0f);
+		const float sampleLabelW = ImGui::GetFont()->CalcTextSizeA(rulerFontSz, FLT_MAX, 0.0f, "-1000").x;
+		const float leftRulerW = std::max(36.0f * appliedUiScale_, sampleLabelW + 10.0f);
+		const ImU32 rulerBg = isLight ? IM_COL32(226, 232, 242, 238) : IM_COL32(20, 24, 32, 235);
+		const ImU32 cornerBg = isLight ? IM_COL32(212, 220, 234, 248) : IM_COL32(28, 33, 44, 248);
+		const ImU32 rulerBorder = isLight ? IM_COL32(165, 175, 192, 255) : IM_COL32(58, 68, 86, 255);
+		const ImU32 tickCol = isLight ? IM_COL32(55, 65, 82, 220) : IM_COL32(172, 184, 204, 205);
+		const ImU32 textCol = isLight ? IM_COL32(30, 35, 46, 245) : IM_COL32(205, 215, 232, 235);
+
+		dl->AddRectFilled(ImVec2(imgMin.x, imgMin.y), ImVec2(clipMax.x, imgMin.y + topRulerH), rulerBg);
+		dl->AddRectFilled(ImVec2(imgMin.x, imgMin.y), ImVec2(imgMin.x + leftRulerW, clipMax.y), rulerBg);
+		dl->AddLine(ImVec2(imgMin.x, imgMin.y + topRulerH), ImVec2(clipMax.x, imgMin.y + topRulerH), rulerBorder, 1.0f);
+		dl->AddLine(ImVec2(imgMin.x + leftRulerW, imgMin.y), ImVec2(imgMin.x + leftRulerW, clipMax.y), rulerBorder, 1.0f);
+
+		// Top ruler ticks + clipped labels
+		dl->PushClipRect(ImVec2(imgMin.x + leftRulerW, imgMin.y), ImVec2(clipMax.x, imgMin.y + topRulerH), true);
+		for (int gx = minX; gx <= maxX; ++gx)
 		{
-			const float wy = (gy + static_cast<float>(sub) / subDiv) * majorStep;
-			const float sy = worldYToScreen(wy);
-			if (sy < imgMin.y + rulerSize || sy > clipMax.y)
-				continue;
-			const bool isMajor = (sub == 0);
-			const float tickW = isMajor ? (rulerSize * 0.52f) : (rulerSize * 0.24f);
-			dl->AddLine(ImVec2(imgMin.x + rulerSize - tickW, sy), ImVec2(imgMin.x + rulerSize, sy), tickCol, isMajor ? 1.3f : 1.0f);
-			if (isMajor)
+			for (int sub = 0; sub < subDiv; ++sub)
 			{
-				char numBuf[24] = {};
-				std::snprintf(numBuf, sizeof(numBuf), "%.0f", wy);
-				dl->AddText(ImVec2(imgMin.x + 2.0f, sy + 2.0f), textCol, numBuf);
+				const float wx = (gx + static_cast<float>(sub) / subDiv) * majorStep;
+				const float sx = worldXToScreen(wx);
+				if (sx < imgMin.x + leftRulerW || sx > clipMax.x)
+					continue;
+				const bool isMajor = (sub == 0);
+				const float tickH = isMajor ? (topRulerH * 0.48f) : (topRulerH * 0.22f);
+				dl->AddLine(ImVec2(sx, imgMin.y + topRulerH - tickH), ImVec2(sx, imgMin.y + topRulerH), tickCol, isMajor ? 1.2f : 1.0f);
+				if (isMajor)
+				{
+					char numBuf[24] = {};
+					std::snprintf(numBuf, sizeof(numBuf), "%.0f", wx);
+					dl->AddText(ImGui::GetFont(), rulerFontSz, ImVec2(sx + 3.0f, imgMin.y + 1.5f), textCol, numBuf);
+				}
 			}
+		}
+		dl->PopClipRect();
+
+		// Left ruler ticks + right-aligned clipped labels (zero bleed into canvas)
+		dl->PushClipRect(ImVec2(imgMin.x, imgMin.y + topRulerH), ImVec2(imgMin.x + leftRulerW, clipMax.y), true);
+		for (int gy = minY; gy <= maxY; ++gy)
+		{
+			for (int sub = 0; sub < subDiv; ++sub)
+			{
+				const float wy = (gy + static_cast<float>(sub) / subDiv) * majorStep;
+				const float sy = worldYToScreen(wy);
+				if (sy < imgMin.y + topRulerH || sy > clipMax.y)
+					continue;
+				const bool isMajor = (sub == 0);
+				const float tickW = isMajor ? 6.0f * appliedUiScale_ : 3.5f * appliedUiScale_;
+				dl->AddLine(ImVec2(imgMin.x + leftRulerW - tickW, sy), ImVec2(imgMin.x + leftRulerW, sy), tickCol, isMajor ? 1.2f : 1.0f);
+				if (isMajor)
+				{
+					char numBuf[24] = {};
+					std::snprintf(numBuf, sizeof(numBuf), "%.0f", wy);
+					const ImVec2 tsz = ImGui::GetFont()->CalcTextSizeA(rulerFontSz, FLT_MAX, 0.0f, numBuf);
+					const float tx = std::max(imgMin.x + 2.0f, imgMin.x + leftRulerW - tickW - tsz.x - 2.0f);
+					dl->AddText(ImGui::GetFont(), rulerFontSz, ImVec2(tx, sy - tsz.y * 0.5f), textCol, numBuf);
+				}
+			}
+		}
+		dl->PopClipRect();
+
+		// Corner cap covering top-left intersection
+		dl->AddRectFilled(ImVec2(imgMin.x, imgMin.y), ImVec2(imgMin.x + leftRulerW, imgMin.y + topRulerH), cornerBg);
+		dl->AddRect(ImVec2(imgMin.x, imgMin.y), ImVec2(imgMin.x + leftRulerW, imgMin.y + topRulerH), rulerBorder, 0.0f, 1.0f, ImDrawFlags_None);
+		const ImVec2 pxSz = ImGui::GetFont()->CalcTextSizeA(rulerFontSz, FLT_MAX, 0.0f, "px");
+		dl->AddText(ImGui::GetFont(), rulerFontSz, ImVec2(imgMin.x + (leftRulerW - pxSz.x) * 0.5f, imgMin.y + (topRulerH - pxSz.y) * 0.5f), tickCol, "px");
+
+		// Live mouse cursor vernier markers on both rulers
+		const ImVec2 mp = ImGui::GetIO().MousePos;
+		if (mp.x >= imgMin.x + leftRulerW && mp.x <= clipMax.x && mp.y >= imgMin.y + topRulerH && mp.y <= clipMax.y)
+		{
+			const ImU32 accCol = ImGui::ColorConvertFloat4ToU32(toImVec4(accentColor_));
+			dl->AddLine(ImVec2(mp.x, imgMin.y), ImVec2(mp.x, imgMin.y + topRulerH), accCol, 1.8f);
+			dl->AddLine(ImVec2(imgMin.x, mp.y), ImVec2(imgMin.x + leftRulerW, mp.y), accCol, 1.8f);
 		}
 	}
 
-	// Live mouse cursor vernier markers on both rulers
-	const ImVec2 mp = ImGui::GetIO().MousePos;
-	if (mp.x >= imgMin.x + rulerSize && mp.x <= clipMax.x && mp.y >= imgMin.y + rulerSize && mp.y <= clipMax.y)
+	// Floating bottom-right HUD pill showing live cursor world coordinates & snap state
+	if (viewportMouseInside_ || viewportSnapToGrid_)
 	{
-		const ImU32 accCol = ImGui::ColorConvertFloat4ToU32(toImVec4(accentColor_));
-		dl->AddLine(ImVec2(mp.x, imgMin.y), ImVec2(mp.x, imgMin.y + rulerSize), accCol, 1.8f);
-		dl->AddLine(ImVec2(imgMin.x, mp.y), ImVec2(imgMin.x + rulerSize, mp.y), accCol, 1.8f);
+		char hudBuf[96] = {};
+		if (viewportMouseInside_ && viewportSnapToGrid_)
+			std::snprintf(hudBuf, sizeof(hudBuf), "X: %.0f  Y: %.0f  |  %s %.0f", viewportMouseWorld_.x, viewportMouseWorld_.y, Localization::instance().get("viewport.snap").c_str(), viewportSnapStep_);
+		else if (viewportMouseInside_)
+			std::snprintf(hudBuf, sizeof(hudBuf), "X: %.0f  Y: %.0f", viewportMouseWorld_.x, viewportMouseWorld_.y);
+		else
+			std::snprintf(hudBuf, sizeof(hudBuf), "%s: %.0f px", Localization::instance().get("viewport.snap").c_str(), viewportSnapStep_);
+
+		const float hudFontSz = std::max(10.0f, ImGui::GetFontSize() * 0.80f);
+		const ImVec2 hudTxtSz = ImGui::GetFont()->CalcTextSizeA(hudFontSz, FLT_MAX, 0.0f, hudBuf);
+		const float padX = 8.0f * appliedUiScale_;
+		const float padY = 4.0f * appliedUiScale_;
+		const ImVec2 pillMax(clipMax.x - 8.0f * appliedUiScale_, clipMax.y - 8.0f * appliedUiScale_);
+		const ImVec2 pillMin(pillMax.x - hudTxtSz.x - padX * 2.0f, pillMax.y - hudTxtSz.y - padY * 2.0f);
+		const ImU32 pillBg = isLight ? IM_COL32(236, 240, 248, 220) : IM_COL32(18, 22, 30, 210);
+		const ImU32 pillBorder = isLight ? IM_COL32(160, 172, 192, 220) : IM_COL32(66, 78, 98, 210);
+		const ImU32 pillText = isLight ? IM_COL32(26, 32, 44, 245) : IM_COL32(215, 224, 238, 240);
+		dl->AddRectFilled(pillMin, pillMax, pillBg, 4.0f * appliedUiScale_);
+		dl->AddRect(pillMin, pillMax, pillBorder, 4.0f * appliedUiScale_, 1.0f, ImDrawFlags_None);
+		dl->AddText(ImGui::GetFont(), hudFontSz, ImVec2(pillMin.x + padX, pillMin.y + padY), pillText, hudBuf);
 	}
 
 	dl->PopClipRect();
@@ -1648,49 +1972,126 @@ void EditorApp::drawViewportRulersAndGrid(const Vec2 &imgMin, const Vec2 &avail,
 
 void EditorApp::drawViewportGizmoOverlay(const Vec2 &imgMin, const Vec2 &avail, const Vec2 &fbScale)
 {
-	const Entity sel = session_.selectedEntity();
-	if (!sel.isValid() || !session_.scene().registry().isAlive(sel))
-		return;
-	const auto *tr = session_.scene().registry().tryGet<Transform2DComponent>(sel);
-	if (!tr)
-		return;
-
-	const auto *wt = session_.scene().registry().tryGet<WorldTransform2DComponent>(sel);
-	const Vec2 worldPos = wt ? wt->position : tr->position;
 	const float invSx = fbScale.x > 0.0f ? (1.0f / fbScale.x) : 1.0f;
 	const float invSy = fbScale.y > 0.0f ? (1.0f / fbScale.y) : 1.0f;
-	const ImVec2 center(
-	    imgMin.x + avail.x * 0.5f + (worldPos.x - editorCamera_.position().x) * editorCamera_.zoom() * invSx,
-	    imgMin.y + avail.y * 0.5f - (worldPos.y - editorCamera_.position().y) * editorCamera_.zoom() * invSy);
+	auto worldToScreen = [&](const Vec2 &wp) {
+		return ImVec2(
+		    imgMin.x + avail.x * 0.5f + (wp.x - editorCamera_.position().x) * editorCamera_.zoom() * invSx,
+		    imgMin.y + avail.y * 0.5f - (wp.y - editorCamera_.position().y) * editorCamera_.zoom() * invSy);
+	};
+
+	auto drawEntityObb = [&](ImDrawList *dl, Entity ent, ImU32 borderCol, bool withHandles, bool withTag) {
+		const auto &reg = session_.scene().registry();
+		const auto *tr = reg.tryGet<Transform2DComponent>(ent);
+		if (!tr)
+			return;
+		const auto *wt = reg.tryGet<WorldTransform2DComponent>(ent);
+		const Vec2 pos = wt ? wt->position : tr->position;
+		const float rotDeg = wt ? wt->rotationDeg : tr->rotationDeg;
+		const Vec2 scl = wt ? wt->scale : tr->scale;
+
+		Vec2 halfSize(20.0f, 20.0f);
+		if (const auto *spr = reg.tryGet<SpriteComponent>(ent))
+			halfSize = spr->size * 0.5f;
+		else if (const auto *col = reg.tryGet<Collider2DComponent>(ent))
+			halfSize = (col->shape == ColliderShape2D::CIRCLE) ? Vec2(col->radius, col->radius) : col->halfExtents;
+		else if (reg.has<Text2DComponent>(ent))
+			halfSize = Vec2(64.0f, 20.0f);
+		halfSize.x *= std::max(0.05f, std::abs(scl.x));
+		halfSize.y *= std::max(0.05f, std::abs(scl.y));
+
+		const float rad = rotDeg * DEG_TO_RAD;
+		const float cs = std::cos(rad);
+		const float sn = std::sin(rad);
+		auto rotCorner = [&](float lx, float ly) {
+			return worldToScreen(Vec2(pos.x + lx * cs - ly * sn, pos.y + lx * sn + ly * cs));
+		};
+		const ImVec2 p0 = rotCorner(-halfSize.x, halfSize.y);
+		const ImVec2 p1 = rotCorner(halfSize.x, halfSize.y);
+		const ImVec2 p2 = rotCorner(halfSize.x, -halfSize.y);
+		const ImVec2 p3 = rotCorner(-halfSize.x, -halfSize.y);
+		dl->AddQuad(p0, p1, p2, p3, borderCol, withHandles ? 1.8f : 1.2f);
+		if (withHandles)
+		{
+			const float hs = 3.2f * appliedUiScale_;
+			const ImVec2 pts[4] = { p0, p1, p2, p3 };
+			for (const ImVec2 &pt : pts)
+				dl->AddRectFilled(ImVec2(pt.x - hs, pt.y - hs), ImVec2(pt.x + hs, pt.y + hs), borderCol);
+		}
+		if (withTag)
+		{
+			if (const auto *tag = reg.tryGet<TagComponent>(ent))
+			{
+				const float fsz = std::max(10.0f, ImGui::GetFontSize() * 0.78f);
+				const ImVec2 topPt(std::min({ p0.x, p1.x, p2.x, p3.x }), std::min({ p0.y, p1.y, p2.y, p3.y }) - fsz - 4.0f);
+				dl->AddText(ImGui::GetFont(), fsz, topPt, borderCol, tag->name.c_str());
+			}
+		}
+	};
 
 	ImDrawList *dl = ImGui::GetWindowDrawList();
 	dl->PushClipRect(ImVec2(imgMin.x, imgMin.y), ImVec2(imgMin.x + avail.x, imgMin.y + avail.y), true);
 
-	const float arm = 42.0f * appliedUiScale_;
-	const ImU32 colX = IM_COL32(235, 82, 82, 240);
-	const ImU32 colY = IM_COL32(82, 210, 110, 240);
+	const Entity sel = session_.selectedEntity();
+	if (!gizmoDragging_ && viewportHoveredEntity_.isValid() && viewportHoveredEntity_ != sel && session_.scene().registry().isAlive(viewportHoveredEntity_))
+	{
+		drawEntityObb(dl, viewportHoveredEntity_, IM_COL32(255, 220, 120, 165), false, true);
+	}
+
+	if (!sel.isValid() || !session_.scene().registry().isAlive(sel))
+	{
+		dl->PopClipRect();
+		return;
+	}
+	const auto *tr = session_.scene().registry().tryGet<Transform2DComponent>(sel);
+	if (!tr)
+	{
+		dl->PopClipRect();
+		return;
+	}
+
 	const ImU32 colAcc = ImGui::ColorConvertFloat4ToU32(toImVec4(accentColor_));
+	drawEntityObb(dl, sel, colAcc, true, false);
+
+	const auto *wt = session_.scene().registry().tryGet<WorldTransform2DComponent>(sel);
+	const Vec2 worldPos = wt ? wt->position : tr->position;
+	const ImVec2 center = worldToScreen(worldPos);
+
+	const float arm = 46.0f * appliedUiScale_;
+	const GizmoAxis hiAxis = gizmoDragging_ ? gizmoActiveAxis_ : gizmoHoveredAxis_;
+	const ImU32 colGold = IM_COL32(255, 224, 92, 255);
+	const ImU32 colX = (hiAxis == GizmoAxis::X) ? colGold : IM_COL32(238, 84, 84, 245);
+	const ImU32 colY = (hiAxis == GizmoAxis::Y) ? colGold : IM_COL32(82, 212, 114, 245);
+	const ImU32 colCenter = (hiAxis == GizmoAxis::XY) ? colGold : colAcc;
 
 	if (toolMode_ == ViewportToolMode::MOVE)
 	{
-		dl->AddLine(center, ImVec2(center.x + arm, center.y), colX, 2.2f);
-		dl->AddTriangleFilled(ImVec2(center.x + arm + 7.0f, center.y), ImVec2(center.x + arm - 2.0f, center.y - 4.5f), ImVec2(center.x + arm - 2.0f, center.y + 4.5f), colX);
-		dl->AddLine(center, ImVec2(center.x, center.y - arm), colY, 2.2f);
-		dl->AddTriangleFilled(ImVec2(center.x, center.y - arm - 7.0f), ImVec2(center.x - 4.5f, center.y - arm + 2.0f), ImVec2(center.x + 4.5f, center.y - arm + 2.0f), colY);
-		dl->AddCircleFilled(center, 4.5f * appliedUiScale_, colAcc);
+		const float sq = 11.0f * appliedUiScale_;
+		dl->AddRectFilled(ImVec2(center.x, center.y - sq), ImVec2(center.x + sq, center.y), (hiAxis == GizmoAxis::XY) ? IM_COL32(255, 224, 92, 110) : IM_COL32(80, 165, 255, 75));
+		dl->AddRect(ImVec2(center.x, center.y - sq), ImVec2(center.x + sq, center.y), colCenter, 0.0f, 1.4f, ImDrawFlags_None);
+
+		dl->AddLine(center, ImVec2(center.x + arm, center.y), colX, (hiAxis == GizmoAxis::X) ? 3.0f : 2.2f);
+		dl->AddTriangleFilled(ImVec2(center.x + arm + 8.0f, center.y), ImVec2(center.x + arm - 2.0f, center.y - 5.0f), ImVec2(center.x + arm - 2.0f, center.y + 5.0f), colX);
+		dl->AddLine(center, ImVec2(center.x, center.y - arm), colY, (hiAxis == GizmoAxis::Y) ? 3.0f : 2.2f);
+		dl->AddTriangleFilled(ImVec2(center.x, center.y - arm - 8.0f), ImVec2(center.x - 5.0f, center.y - arm + 2.0f), ImVec2(center.x + 5.0f, center.y - arm + 2.0f), colY);
+		dl->AddCircleFilled(center, 4.5f * appliedUiScale_, colCenter);
 	}
 	else if (toolMode_ == ViewportToolMode::ROTATE)
 	{
-		dl->AddCircle(center, arm, colAcc, 36, 2.2f);
+		dl->AddCircle(center, arm, (hiAxis != GizmoAxis::NONE) ? colGold : colAcc, 40, 2.4f);
 		const float rad = -tr->rotationDeg * DEG_TO_RAD;
-		dl->AddLine(center, ImVec2(center.x + std::cos(rad) * arm, center.y + std::sin(rad) * arm), colX, 2.0f);
+		const ImVec2 tip(center.x + std::cos(rad) * arm, center.y + std::sin(rad) * arm);
+		dl->AddLine(center, tip, colX, 2.2f);
+		dl->AddCircleFilled(tip, 4.5f * appliedUiScale_, colX);
 	}
 	else if (toolMode_ == ViewportToolMode::SCALE)
 	{
-		dl->AddLine(center, ImVec2(center.x + arm, center.y), colX, 2.0f);
-		dl->AddRectFilled(ImVec2(center.x + arm - 4.0f, center.y - 4.0f), ImVec2(center.x + arm + 4.0f, center.y + 4.0f), colX);
-		dl->AddLine(center, ImVec2(center.x, center.y - arm), colY, 2.0f);
-		dl->AddRectFilled(ImVec2(center.x - 4.0f, center.y - arm - 4.0f), ImVec2(center.x + 4.0f, center.y - arm + 4.0f), colY);
+		dl->AddLine(center, ImVec2(center.x + arm, center.y), colX, (hiAxis == GizmoAxis::X) ? 3.0f : 2.2f);
+		dl->AddRectFilled(ImVec2(center.x + arm - 4.5f, center.y - 4.5f), ImVec2(center.x + arm + 4.5f, center.y + 4.5f), colX);
+		dl->AddLine(center, ImVec2(center.x, center.y - arm), colY, (hiAxis == GizmoAxis::Y) ? 3.0f : 2.2f);
+		dl->AddRectFilled(ImVec2(center.x - 4.5f, center.y - arm - 4.5f), ImVec2(center.x + 4.5f, center.y - arm + 4.5f), colY);
+		const float cSq = 5.5f * appliedUiScale_;
+		dl->AddRectFilled(ImVec2(center.x - cSq, center.y - cSq), ImVec2(center.x + cSq, center.y + cSq), colCenter);
 	}
 	else // SHEAR
 	{
@@ -1700,7 +2101,27 @@ void EditorApp::drawViewportGizmoOverlay(const Vec2 &imgMin, const Vec2 &avail, 
 		    ImVec2(center.x + h + 8.0f, center.y - h),
 		    ImVec2(center.x + h - 8.0f, center.y + h),
 		    ImVec2(center.x - h - 8.0f, center.y + h),
-		    colAcc, 2.0f);
+		    (hiAxis != GizmoAxis::NONE) ? colGold : colAcc, 2.2f);
+	}
+
+	// Live transform value badge while dragging
+	if (gizmoDragging_)
+	{
+		char dragBuf[96] = {};
+		if (toolMode_ == ViewportToolMode::MOVE)
+			std::snprintf(dragBuf, sizeof(dragBuf), "Pos: %.1f, %.1f", tr->position.x, tr->position.y);
+		else if (toolMode_ == ViewportToolMode::ROTATE)
+			std::snprintf(dragBuf, sizeof(dragBuf), "Rot: %.1f deg", tr->rotationDeg);
+		else
+			std::snprintf(dragBuf, sizeof(dragBuf), "Scale: %.2f, %.2f", tr->scale.x, tr->scale.y);
+
+		const float fsz = std::max(10.0f, ImGui::GetFontSize() * 0.80f);
+		const ImVec2 tsz = ImGui::GetFont()->CalcTextSizeA(fsz, FLT_MAX, 0.0f, dragBuf);
+		const ImVec2 bMin(center.x + 14.0f * appliedUiScale_, center.y + 14.0f * appliedUiScale_);
+		const ImVec2 bMax(bMin.x + tsz.x + 12.0f, bMin.y + tsz.y + 6.0f);
+		dl->AddRectFilled(bMin, bMax, IM_COL32(16, 20, 28, 225), 4.0f);
+		dl->AddRect(bMin, bMax, colGold, 4.0f, 1.0f, ImDrawFlags_None);
+		dl->AddText(ImGui::GetFont(), fsz, ImVec2(bMin.x + 6.0f, bMin.y + 3.0f), IM_COL32(255, 240, 180, 255), dragBuf);
 	}
 
 	dl->PopClipRect();
@@ -1752,6 +2173,33 @@ bool EditorApp::drawEyeIconButton(const char *id, bool visible, float heightPx, 
 	return clicked;
 }
 
+bool EditorApp::drawWindowCloseButton(const char *id, float btnW, float btnH, const char *tooltip)
+{
+	ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.0f, 0.0f));
+	ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
+	ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+	ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.84f, 0.18f, 0.20f, 0.95f));
+	ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.68f, 0.12f, 0.14f, 1.00f));
+	const bool clicked = ImGui::Button(id, ImVec2(btnW, btnH));
+	const bool hovered = ImGui::IsItemHovered();
+	ImGui::PopStyleColor(3);
+	ImGui::PopStyleVar(2);
+
+	if (hovered && tooltip && tooltip[0] != '\0')
+		ImGui::SetTooltip("%s", tooltip);
+
+	ImDrawList *dl = ImGui::GetWindowDrawList();
+	const ImVec2 bmin = ImGui::GetItemRectMin();
+	const ImVec2 bmax = ImGui::GetItemRectMax();
+	const ImVec2 c((bmin.x + bmax.x) * 0.5f, (bmin.y + bmax.y) * 0.5f);
+	const float r = std::min(bmax.x - bmin.x, bmax.y - bmin.y) * 0.24f;
+	const ImU32 col = hovered ? IM_COL32(255, 255, 255, 255) : ImGui::GetColorU32(ImGuiCol_Text);
+	const float thick = std::max(1.5f, 1.6f * appliedUiScale_);
+	dl->AddLine(ImVec2(c.x - r, c.y - r), ImVec2(c.x + r, c.y + r), col, thick);
+	dl->AddLine(ImVec2(c.x + r, c.y - r), ImVec2(c.x - r, c.y + r), col, thick);
+	return clicked;
+}
+
 void EditorApp::drawProjectManager()
 {
 	auto &loc = Localization::instance();
@@ -1782,10 +2230,22 @@ void EditorApp::drawProjectManager()
 		ImGui::TextDisabled("%s  |  v%s", loc.get("launcher.subtitle").c_str(), session_.version().c_str());
 		ImGui::EndGroup();
 
+		const std::string modeW = loc.get("window.mode.windowed");
+		const std::string modeB = loc.get("window.mode.borderless");
+		const std::string modeF = loc.get("window.mode.fullscreen");
+		const char *modeItems[] = { modeW.c_str(), modeB.c_str(), modeF.c_str() };
+		int modeIdx = static_cast<int>(window_.windowMode());
+		const float modeComboW = 148.0f * appliedUiScale_;
 		const std::string settingsLabel = loc.get("menu.settings");
 		const float settingsBtnW = ImGui::CalcTextSize(settingsLabel.c_str()).x + 26.0f * appliedUiScale_;
+		const float closeBtnSz = 34.0f * appliedUiScale_;
 		const float headerRightX = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
-		ImGui::SameLine(std::max(100.0f, headerRightX - settingsBtnW));
+		const float totalRightW = modeComboW + ImGui::GetStyle().ItemSpacing.x + settingsBtnW + ImGui::GetStyle().ItemSpacing.x + closeBtnSz;
+		ImGui::SameLine(std::max(100.0f, headerRightX - totalRightW));
+		ImGui::SetNextItemWidth(modeComboW);
+		if (ImGui::Combo("##LauncherWinMode", &modeIdx, modeItems, 3))
+			applyWindowMode(static_cast<WindowMode>(std::clamp(modeIdx, 0, 2)));
+		ImGui::SameLine();
 		if (ImGui::Button(settingsLabel.c_str(), ImVec2(settingsBtnW, 34.0f * appliedUiScale_)))
 		{
 			copyToBuffer(settingsDefaultProjBuf_, sizeof(settingsDefaultProjBuf_), settings_.data().defaultProjectDir);
@@ -1794,6 +2254,9 @@ void EditorApp::drawProjectManager()
 			showSettingsModal_ = true;
 			openSettingsPopup_ = true;
 		}
+		ImGui::SameLine();
+		if (drawWindowCloseButton("##LauncherCloseBtn", closeBtnSz, closeBtnSz, loc.get("action.exit").c_str()))
+			window_.requestClose();
 
 		ImGui::SetCursorPosY(std::max(ImGui::GetCursorPosY(), headerH + 22.0f * appliedUiScale_));
 		ImGui::Separator();
@@ -1922,7 +2385,8 @@ void EditorApp::drawProjectManager()
 						ImGui::EndChild();
 
 						ImGui::SameLine();
-						ImGui::SetCursorPosY(std::max(cardPadY, (cardH - ImGui::GetFrameHeight()) * 0.5f));
+						const float btnY = std::max(cardPadY, (cardH - ImGui::GetFrameHeight()) * 0.5f);
+						ImGui::SetCursorPosY(btnY);
 						if (valid)
 						{
 							ImGui::PushStyleColor(ImGuiCol_ButtonHovered, toImVec4(dangerColor_));
@@ -1933,6 +2397,7 @@ void EditorApp::drawProjectManager()
 							}
 							ImGui::PopStyleColor();
 							ImGui::SameLine();
+							ImGui::SetCursorPosY(btnY);
 						}
 						if (ImGui::Button(loc.get("action.remove").c_str(), ImVec2(removeW, 0.0f)))
 							pendingRemove = entry.path;
@@ -1986,7 +2451,7 @@ void EditorApp::drawMenuBar()
 				requestGuardedAction(PendingAction::NEW_SCENE);
 			if (ImGui::MenuItem(loc.get("action.open_scene").c_str()))
 				requestGuardedAction(PendingAction::OPEN_SCENE_DIALOG);
-			if (ImGui::MenuItem(loc.get("action.save_scene").c_str(), "Ctrl+S", false, session_.hasProject()))
+			if (ImGui::MenuItem(loc.get("action.save_scene").c_str(), nullptr, false, session_.hasProject()))
 			{
 				if (session_.saveScene())
 					updateWindowTitle();
@@ -2012,16 +2477,25 @@ void EditorApp::drawMenuBar()
 		}
 		if (ImGui::BeginMenu(loc.get("menu.edit").c_str()))
 		{
-			if (ImGui::MenuItem(loc.get("action.undo").c_str(), "Ctrl+Z", false, session_.commandBus().canUndo()))
+			if (ImGui::MenuItem(loc.get("action.undo").c_str(), nullptr, false, session_.commandBus().canUndo()))
 				session_.undo();
-			if (ImGui::MenuItem(loc.get("action.redo").c_str(), "Ctrl+Y", false, session_.commandBus().canRedo()))
+			if (ImGui::MenuItem(loc.get("action.redo").c_str(), nullptr, false, session_.commandBus().canRedo()))
 				session_.redo();
 			ImGui::EndMenu();
 		}
 		if (ImGui::BeginMenu(loc.get("menu.view").c_str()))
 		{
-			if (ImGui::MenuItem(loc.get("action.fullscreen").c_str(), "F11", window_.isFullscreen()))
-				window_.toggleFullscreen();
+			if (ImGui::BeginMenu(loc.get("window.mode").c_str()))
+			{
+				const WindowMode curMode = window_.windowMode();
+				if (ImGui::MenuItem(loc.get("window.mode.windowed").c_str(), nullptr, curMode == WindowMode::WINDOWED))
+					applyWindowMode(WindowMode::WINDOWED);
+				if (ImGui::MenuItem(loc.get("window.mode.borderless").c_str(), nullptr, curMode == WindowMode::BORDERLESS))
+					applyWindowMode(WindowMode::BORDERLESS);
+				if (ImGui::MenuItem(loc.get("window.mode.fullscreen").c_str(), nullptr, curMode == WindowMode::FULLSCREEN))
+					applyWindowMode(WindowMode::FULLSCREEN);
+				ImGui::EndMenu();
+			}
 			if (ImGui::MenuItem(loc.get("action.reset_layout").c_str()))
 			{
 				moduleRegistry_.resetDefaults();
@@ -2081,14 +2555,24 @@ void EditorApp::drawMenuBar()
 		if (ImGui::Button(stepLbl.c_str()))
 			session_.stepSimulation(1.0f / 60.0f);
 
+		const float barH = ImGui::GetFrameHeight();
+		const float closeBtnW = std::max(barH * 1.25f, 30.0f * appliedUiScale_);
+		const float closeBtnX = barW - closeBtnW - 4.0f * appliedUiScale_;
+
 		char statusBuf[192] = {};
 		std::snprintf(statusBuf, sizeof(statusBuf), loc.get("status.scene").c_str(), session_.scene().name().c_str(), clock_.fps());
 		const float statusW = ImGui::CalcTextSize(statusBuf).x + 12.0f * appliedUiScale_;
-		const float statusRightX = barW - statusW;
+		const float statusRightX = closeBtnX - statusW - 6.0f * appliedUiScale_;
 		if (statusRightX > ImGui::GetCursorPosX() + 12.0f)
 		{
 			ImGui::SetCursorPosX(statusRightX);
 			ImGui::TextDisabled("%s", statusBuf);
+		}
+		if (closeBtnX > ImGui::GetCursorPosX() + 4.0f)
+		{
+			ImGui::SetCursorPosX(closeBtnX);
+			if (drawWindowCloseButton("##TopMenuExitBtn", closeBtnW, barH, loc.get("action.exit").c_str()))
+				requestGuardedAction(PendingAction::EXIT_APP);
 		}
 		ImGui::EndMainMenuBar();
 	}
@@ -2107,9 +2591,9 @@ void EditorApp::drawViewportPanel()
 		enableFullTitleBarDockDrag();
 
 		const ImVec2 fullAvail = ImGui::GetContentRegionAvail();
-		const bool twoRowToolbar = (fullAvail.x < 760.0f * appliedUiScale_);
-		const float toolbarH = (twoRowToolbar ? (ImGui::GetFrameHeightWithSpacing() * 2.0f + 12.0f * appliedUiScale_) : (ImGui::GetFrameHeightWithSpacing() + 8.0f * appliedUiScale_));
-		const ImVec2 canvasAvail(fullAvail.x, std::max(32.0f, fullAvail.y - toolbarH));
+		const float fallbackToolbarH = ImGui::GetFrameHeightWithSpacing() * 2.0f + 10.0f * appliedUiScale_;
+		const float toolbarH = (lastVpToolbarH_ > 8.0f) ? std::min(lastVpToolbarH_, fullAvail.y * 0.45f) : fallbackToolbarH;
+		const ImVec2 canvasAvail(fullAvail.x, std::max(48.0f, fullAvail.y - toolbarH));
 		if (canvasAvail.x > 16.0f && canvasAvail.y > 16.0f)
 		{
 			const ImVec2 fbScale = ImGui::GetIO().DisplayFramebufferScale;
@@ -2125,49 +2609,183 @@ void EditorApp::drawViewportPanel()
 		if (!dispTex)
 			dispTex = pipeline_.finalRT().colorTexture();
 
+		viewportMouseInside_ = false;
+		viewportHoveredEntity_ = INVALID_ENTITY;
+		gizmoHoveredAxis_ = GizmoAxis::NONE;
+
 		if (canvasAvail.x > 4.0f && canvasAvail.y > 4.0f && dispTex)
 		{
 			const ImVec2 imgMin = ImGui::GetCursorScreenPos();
 			const ImVec2 fbScale = ImGui::GetIO().DisplayFramebufferScale;
+			const float sx = fbScale.x > 0.0f ? fbScale.x : 1.0f;
+			const float sy = fbScale.y > 0.0f ? fbScale.y : 1.0f;
+			const float invSx = 1.0f / sx;
+			const float invSy = 1.0f / sy;
+
 			ImGui::Image(reinterpret_cast<ImTextureID>(dispTex), canvasAvail);
 			const bool imgHovered = ImGui::IsItemHovered();
 
-			drawViewportRulersAndGrid(Vec2(imgMin.x, imgMin.y), Vec2(canvasAvail.x, canvasAvail.y), Vec2(fbScale.x, fbScale.y));
-			drawViewportGizmoOverlay(Vec2(imgMin.x, imgMin.y), Vec2(canvasAvail.x, canvasAvail.y), Vec2(fbScale.x, fbScale.y));
+			// Allow dragging textures or prefabs from File System Tree directly onto the Viewport canvas
+			if (ImGui::BeginDragDropTarget())
+			{
+				if (const ImGuiPayload *pl = ImGui::AcceptDragDropPayload("VERYA_FS_PATHS"))
+				{
+					(void)pl;
+					const ImVec2 mp = ImGui::GetIO().MousePos;
+					const Vec2 dropWorld = editorCamera_.screenToWorld(Vec2((mp.x - imgMin.x) * sx, (mp.y - imgMin.y) * sy));
+					for (const std::string &srcPath : fsSelectedPaths_)
+					{
+						if (session_.vfs().directoryExists(srcPath))
+							continue;
+						const AssetType at = AssetMeta::inferTypeFromExtension(srcPath);
+						if (at == AssetType::TEXTURE)
+						{
+							const std::string stem = Paths::toUtf8(Paths::fromUtf8(srcPath).stem());
+							const Entity e = session_.createEntity(stem.empty() ? "Sprite" : stem);
+							session_.setComponent(e, "Transform2D", nlohmann::json{
+							                                            { "position",    { dropWorld.x, dropWorld.y } },
+                                                                        { "rotationDeg", 0.0f                         },
+                                                                        { "scale",       { 1.0f, 1.0f }               }
+                            });
+							const UUID u = session_.assetDb().findUuidByPath(srcPath);
+							session_.setComponent(e, "Sprite", nlohmann::json{
+							                                       { "texture", { { "uuid", u.toString() }, { "pathHint", srcPath } } },
+                                                                   { "size",    { 96.0f, 96.0f }                                      },
+                                                                   { "tint",    { 1.0f, 1.0f, 1.0f, 1.0f }                            }
+                            });
+							session_.setSelectedEntity(e);
+						}
+						else if (at == AssetType::PREFAB)
+						{
+							const Entity e = session_.instantiatePrefab(srcPath);
+							if (e.isValid())
+							{
+								session_.setComponent(e, "Transform2D", nlohmann::json{
+								                                            { "position", { dropWorld.x, dropWorld.y } }
+                                });
+								session_.setSelectedEntity(e);
+							}
+						}
+					}
+				}
+				ImGui::EndDragDropTarget();
+			}
+
+			auto hitTestGizmoAxis = [&](const ImVec2 &mp) -> GizmoAxis {
+				const Entity sel = session_.selectedEntity();
+				if (!sel.isValid() || !session_.scene().registry().isAlive(sel))
+					return GizmoAxis::NONE;
+				const auto *tr = session_.scene().registry().tryGet<Transform2DComponent>(sel);
+				if (!tr)
+					return GizmoAxis::NONE;
+				const auto *wt = session_.scene().registry().tryGet<WorldTransform2DComponent>(sel);
+				const Vec2 wp = wt ? wt->position : tr->position;
+				const ImVec2 c(
+				    imgMin.x + canvasAvail.x * 0.5f + (wp.x - editorCamera_.position().x) * editorCamera_.zoom() * invSx,
+				    imgMin.y + canvasAvail.y * 0.5f - (wp.y - editorCamera_.position().y) * editorCamera_.zoom() * invSy);
+				const float arm = 46.0f * appliedUiScale_;
+				const float tol = 10.0f * appliedUiScale_;
+				const float dx = mp.x - c.x;
+				const float dy = mp.y - c.y;
+				const float dist = std::sqrt(dx * dx + dy * dy);
+
+				if (toolMode_ == ViewportToolMode::ROTATE)
+					return (std::abs(dist - arm) <= tol * 1.4f || dist <= tol) ? GizmoAxis::XY : GizmoAxis::NONE;
+
+				if (toolMode_ == ViewportToolMode::SHEAR)
+					return (dist <= arm * 0.9f) ? GizmoAxis::XY : GizmoAxis::NONE;
+
+				// Center XY square handle
+				const float sq = 13.0f * appliedUiScale_;
+				if (dx >= -6.0f && dx <= sq && dy <= 6.0f && dy >= -sq)
+					return GizmoAxis::XY;
+				// X axis arm (right)
+				if (dx >= 0.0f && dx <= arm + 12.0f && std::abs(dy) <= tol)
+					return GizmoAxis::X;
+				// Y axis arm (up)
+				if (dy <= 0.0f && dy >= -(arm + 12.0f) && std::abs(dx) <= tol)
+					return GizmoAxis::Y;
+				return GizmoAxis::NONE;
+			};
 
 			if (imgHovered)
 			{
+				const ImVec2 mp = ImGui::GetIO().MousePos;
+				const Vec2 localPx((mp.x - imgMin.x) * sx, (mp.y - imgMin.y) * sy);
+
+				// Cursor-anchored smooth exponential zoom
 				const float wheel = ImGui::GetIO().MouseWheel;
 				if (wheel != 0.0f)
-					editorCamera_.setZoom(std::clamp(editorCamera_.zoom() * (1.0f + wheel * 0.1f), 0.1f, 10.0f));
+				{
+					const Vec2 worldBefore = editorCamera_.screenToWorld(localPx);
+					const float newZoom = std::clamp(editorCamera_.zoom() * std::pow(1.15f, wheel), 0.08f, 16.0f);
+					editorCamera_.setZoom(newZoom);
+					const Vec2 worldAfter = editorCamera_.screenToWorld(localPx);
+					editorCamera_.setPosition(editorCamera_.position() + (worldBefore - worldAfter));
+				}
 
-				const ImVec2 mp = ImGui::GetIO().MousePos;
-				const Vec2 worldPos = editorCamera_.screenToWorld(Vec2((mp.x - imgMin.x) * fbScale.x, (mp.y - imgMin.y) * fbScale.y));
+				const Vec2 worldPos = editorCamera_.screenToWorld(localPx);
+				viewportMouseInside_ = true;
+				viewportMouseWorld_ = worldPos;
 
-				// Middle drag always pans screen cleanly; Left drag manipulates active gizmo/entity or pans empty canvas
-				if (ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+				gizmoHoveredAxis_ = hitTestGizmoAxis(mp);
+				const auto hoverHits = collectWorldEntitiesAt(worldPos);
+				if (!hoverHits.empty())
+					viewportHoveredEntity_ = hoverHits.front();
+
+				const bool spacePan = ImGui::IsKeyDown(ImGuiKey_Space);
+				if (spacePan || ImGui::IsMouseDragging(ImGuiMouseButton_Middle))
+					ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+				else if (gizmoHoveredAxis_ == GizmoAxis::X)
+					ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+				else if (gizmoHoveredAxis_ == GizmoAxis::Y)
+					ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
+				else if (gizmoHoveredAxis_ == GizmoAxis::XY)
+					ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+
+				// Left-click: Gizmo handle drag -> Direct entity select & drag -> Empty canvas pan
+				if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !spacePan)
 				{
 					gizmoDragging_ = false;
-					const Entity sel = session_.selectedEntity();
-					if (sel.isValid() && session_.scene().registry().isAlive(sel))
+					gizmoActiveAxis_ = GizmoAxis::NONE;
+
+					if (gizmoHoveredAxis_ != GizmoAxis::NONE)
 					{
-						if (auto *tr = session_.scene().registry().tryGet<Transform2DComponent>(sel))
+						const Entity sel = session_.selectedEntity();
+						if (sel.isValid() && session_.scene().registry().isAlive(sel))
 						{
-							const auto hits = collectWorldEntitiesAt(worldPos);
-							if (std::find(hits.begin(), hits.end(), sel) != hits.end())
+							if (auto *tr = session_.scene().registry().tryGet<Transform2DComponent>(sel))
 							{
 								gizmoDragging_ = true;
+								gizmoActiveAxis_ = gizmoHoveredAxis_;
 								gizmoDragStartWorld_ = worldPos;
 								gizmoStartTransform_ = *tr;
 							}
 						}
 					}
+					else if (!hoverHits.empty())
+					{
+						const Entity curSel = session_.selectedEntity();
+						Entity target = hoverHits.front();
+						if (curSel.isValid() && std::find(hoverHits.begin(), hoverHits.end(), curSel) != hoverHits.end())
+							target = curSel;
+						else
+							session_.setSelectedEntity(target);
+
+						if (auto *tr = session_.scene().registry().tryGet<Transform2DComponent>(target))
+						{
+							gizmoDragging_ = true;
+							gizmoActiveAxis_ = GizmoAxis::XY;
+							gizmoDragStartWorld_ = worldPos;
+							gizmoStartTransform_ = *tr;
+						}
+					}
 				}
 
-				if (ImGui::IsMouseDragging(ImGuiMouseButton_Middle) || (!gizmoDragging_ && ImGui::IsMouseDragging(ImGuiMouseButton_Left)))
+				if (ImGui::IsMouseDragging(ImGuiMouseButton_Middle) || (spacePan && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) || (!gizmoDragging_ && ImGui::IsMouseDragging(ImGuiMouseButton_Left)))
 				{
 					const ImVec2 delta = ImGui::GetIO().MouseDelta;
-					editorCamera_.setPosition(editorCamera_.position() + Vec2(-delta.x * fbScale.x, delta.y * fbScale.y) / editorCamera_.zoom());
+					editorCamera_.setPosition(editorCamera_.position() + Vec2(-delta.x * sx, delta.y * sy) / editorCamera_.zoom());
 				}
 				else if (gizmoDragging_ && ImGui::IsMouseDown(ImGuiMouseButton_Left))
 				{
@@ -2176,15 +2794,63 @@ void EditorApp::drawViewportPanel()
 					{
 						if (auto *tr = session_.scene().registry().tryGet<Transform2DComponent>(sel))
 						{
+							const bool snapOn = viewportSnapToGrid_ || ImGui::GetIO().KeyShift;
 							const Vec2 wd = worldPos - gizmoDragStartWorld_;
 							if (toolMode_ == ViewportToolMode::MOVE)
-								tr->position = gizmoStartTransform_.position + wd;
+							{
+								Vec2 nextPos = gizmoStartTransform_.position;
+								if (gizmoActiveAxis_ == GizmoAxis::X)
+									nextPos.x += wd.x;
+								else if (gizmoActiveAxis_ == GizmoAxis::Y)
+									nextPos.y += wd.y;
+								else
+									nextPos += wd;
+								if (snapOn && viewportSnapStep_ > 0.01f)
+								{
+									if (gizmoActiveAxis_ != GizmoAxis::Y)
+										nextPos.x = std::round(nextPos.x / viewportSnapStep_) * viewportSnapStep_;
+									if (gizmoActiveAxis_ != GizmoAxis::X)
+										nextPos.y = std::round(nextPos.y / viewportSnapStep_) * viewportSnapStep_;
+								}
+								tr->position = nextPos;
+							}
 							else if (toolMode_ == ViewportToolMode::ROTATE)
-								tr->rotationDeg = gizmoStartTransform_.rotationDeg + wd.x * 0.5f;
+							{
+								const Vec2 dStart = gizmoDragStartWorld_ - gizmoStartTransform_.position;
+								const Vec2 dNow = worldPos - gizmoStartTransform_.position;
+								float nextRot = gizmoStartTransform_.rotationDeg;
+								if ((dStart.x * dStart.x + dStart.y * dStart.y) > 4.0f && (dNow.x * dNow.x + dNow.y * dNow.y) > 4.0f)
+								{
+									const float a0 = std::atan2(dStart.y, dStart.x);
+									const float a1 = std::atan2(dNow.y, dNow.x);
+									nextRot = gizmoStartTransform_.rotationDeg + (a1 - a0) * RAD_TO_DEG;
+								}
+								else
+								{
+									nextRot = gizmoStartTransform_.rotationDeg + wd.x * 0.5f;
+								}
+								if (snapOn)
+									nextRot = std::round(nextRot / 15.0f) * 15.0f;
+								tr->rotationDeg = nextRot;
+							}
 							else if (toolMode_ == ViewportToolMode::SCALE)
 							{
-								tr->scale.x = std::clamp(gizmoStartTransform_.scale.x + wd.x * 0.01f, 0.05f, 20.0f);
-								tr->scale.y = std::clamp(gizmoStartTransform_.scale.y + wd.y * 0.01f, 0.05f, 20.0f);
+								Vec2 nextScl = gizmoStartTransform_.scale;
+								if (gizmoActiveAxis_ == GizmoAxis::X)
+									nextScl.x = std::clamp(gizmoStartTransform_.scale.x + wd.x * 0.01f, 0.05f, 20.0f);
+								else if (gizmoActiveAxis_ == GizmoAxis::Y)
+									nextScl.y = std::clamp(gizmoStartTransform_.scale.y + wd.y * 0.01f, 0.05f, 20.0f);
+								else
+								{
+									nextScl.x = std::clamp(gizmoStartTransform_.scale.x + wd.x * 0.01f, 0.05f, 20.0f);
+									nextScl.y = std::clamp(gizmoStartTransform_.scale.y + wd.y * 0.01f, 0.05f, 20.0f);
+								}
+								if (snapOn)
+								{
+									nextScl.x = std::max(0.05f, std::round(nextScl.x * 4.0f) * 0.25f);
+									nextScl.y = std::max(0.05f, std::round(nextScl.y * 4.0f) * 0.25f);
+								}
+								tr->scale = nextScl;
 							}
 							else // SHEAR
 							{
@@ -2196,42 +2862,22 @@ void EditorApp::drawViewportPanel()
 					}
 				}
 
-				if (gizmoDragging_ && ImGui::IsMouseReleased(ImGuiMouseButton_Left))
-				{
-					gizmoDragging_ = false;
-					const Entity sel = session_.selectedEntity();
-					if (sel.isValid() && session_.scene().registry().isAlive(sel))
-					{
-						if (auto *tr = session_.scene().registry().tryGet<Transform2DComponent>(sel))
-						{
-							const Transform2DComponent targetTr = *tr;
-							*tr = gizmoStartTransform_;
-							session_.setComponent(sel, "Transform2D", nlohmann::json{
-							                                              { "position",    { targetTr.position.x, targetTr.position.y } },
-                                                                          { "rotationDeg", targetTr.rotationDeg                         },
-                                                                          { "scale",       { targetTr.scale.x, targetTr.scale.y }       }
-                            });
-						}
-					}
-				}
-
 				// Right-click selection with same-spot overlap cycling + context menu
 				if (ImGui::IsMouseClicked(ImGuiMouseButton_Right))
 				{
-					const auto hits = collectWorldEntitiesAt(worldPos);
-					if (!hits.empty())
+					if (!hoverHits.empty())
 					{
 						const float dx = mp.x - rightClickLastScreen_.x;
 						const float dy = mp.y - rightClickLastScreen_.y;
 						const bool sameSpot = (dx * dx + dy * dy) <= (36.0f * appliedUiScale_ * appliedUiScale_);
-						if (sameSpot && rightClickCandidates_.size() == hits.size())
-							rightClickCycleIdx_ = (rightClickCycleIdx_ + 1) % hits.size();
+						if (sameSpot && rightClickCandidates_.size() == hoverHits.size())
+							rightClickCycleIdx_ = (rightClickCycleIdx_ + 1) % hoverHits.size();
 						else
 							rightClickCycleIdx_ = 0;
 
 						rightClickLastScreen_ = Vec2(mp.x, mp.y);
-						rightClickCandidates_ = hits;
-						session_.setSelectedEntity(hits[rightClickCycleIdx_]);
+						rightClickCandidates_ = hoverHits;
+						session_.setSelectedEntity(hoverHits[rightClickCycleIdx_]);
 						openViewportEntityCtx_ = true;
 					}
 					else
@@ -2242,6 +2888,38 @@ void EditorApp::drawViewportPanel()
 					}
 				}
 			}
+
+			// Commit undoable Transform2D command cleanly even if mouse was released outside canvas
+			if (gizmoDragging_ && ImGui::IsMouseReleased(ImGuiMouseButton_Left))
+			{
+				gizmoDragging_ = false;
+				gizmoActiveAxis_ = GizmoAxis::NONE;
+				const Entity sel = session_.selectedEntity();
+				if (sel.isValid() && session_.scene().registry().isAlive(sel))
+				{
+					if (auto *tr = session_.scene().registry().tryGet<Transform2DComponent>(sel))
+					{
+						const Transform2DComponent targetTr = *tr;
+						const bool changed = (std::abs(targetTr.position.x - gizmoStartTransform_.position.x) > 1e-4f) ||
+						    (std::abs(targetTr.position.y - gizmoStartTransform_.position.y) > 1e-4f) ||
+						    (std::abs(targetTr.rotationDeg - gizmoStartTransform_.rotationDeg) > 1e-4f) ||
+						    (std::abs(targetTr.scale.x - gizmoStartTransform_.scale.x) > 1e-4f) ||
+						    (std::abs(targetTr.scale.y - gizmoStartTransform_.scale.y) > 1e-4f);
+						if (changed)
+						{
+							*tr = gizmoStartTransform_;
+							session_.setComponent(sel, "Transform2D", nlohmann::json{
+							                                              { "position",    { targetTr.position.x, targetTr.position.y } },
+                                                                          { "rotationDeg", targetTr.rotationDeg                         },
+                                                                          { "scale",       { targetTr.scale.x, targetTr.scale.y }       }
+                            });
+						}
+					}
+				}
+			}
+
+			drawViewportRulersAndGrid(Vec2(imgMin.x, imgMin.y), Vec2(canvasAvail.x, canvasAvail.y), Vec2(sx, sy));
+			drawViewportGizmoOverlay(Vec2(imgMin.x, imgMin.y), Vec2(canvasAvail.x, canvasAvail.y), Vec2(sx, sy));
 
 			if (openViewportEntityCtx_)
 			{
@@ -2282,6 +2960,12 @@ void EditorApp::drawViewportPanel()
 					settings_.data().showViewportGrid = g;
 					settings_.save();
 				}
+				ImGui::MenuItem(loc.get("viewport.snap").c_str(), nullptr, &viewportSnapToGrid_);
+				if (ImGui::MenuItem(loc.get("viewport.reset_camera").c_str()))
+				{
+					editorCamera_.setPosition(Vec2(0.0f));
+					editorCamera_.setZoom(1.0f);
+				}
 				ImGui::Separator();
 				if (ImGui::MenuItem(loc.get("ctx.close_panel").c_str()))
 				{
@@ -2292,45 +2976,58 @@ void EditorApp::drawViewportPanel()
 			}
 		}
 
-		// Dedicated Bottom Toolbar: Left [Reset Camera] BEFORE Colliders/Lights/Occluders | Center [Tool Modes] | Right [Zoom + Quads/DC]
+		// Clean Adaptive Wrapping Bottom Toolbar
+		const float barStartY = ImGui::GetCursorPosY();
 		ImGui::Separator();
-		const float winX = ImGui::GetWindowPos().x;
-		const float rowRightEdge = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
-		const auto &st = pipeline_.renderer().lastStats();
-		char zoomBuf[48] = {};
-		std::snprintf(zoomBuf, sizeof(zoomBuf), loc.get("viewport.zoom_100").c_str(), editorCamera_.zoom() * 100.0f);
-		char statsBuf[96] = {};
-		std::snprintf(statsBuf, sizeof(statsBuf), loc.get("viewport.stats_short").c_str(), st.drawCalls, st.emittedQuads, st.culledSprites);
-		const float zoomBtnW = ImGui::CalcTextSize(zoomBuf).x + ImGui::GetStyle().FramePadding.x * 2.0f + 4.0f;
-		const float statsW = ImGui::CalcTextSize(statsBuf).x + 6.0f * appliedUiScale_;
+		const float vpBarRightEdge = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+		auto wrapVpItem = [&](float itemW, bool first = false) {
+			if (first)
+				return;
+			if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + itemW <= vpBarRightEdge)
+				ImGui::SameLine();
+		};
+		auto smallBtnW = [&](const char *lbl) {
+			return ImGui::CalcTextSize(lbl).x + ImGui::GetStyle().FramePadding.x * 2.0f;
+		};
+		auto checkboxW = [&](const char *lbl) {
+			return ImGui::CalcTextSize(lbl).x + ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x;
+		};
 
 		if (ImGui::SmallButton(loc.get("viewport.reset_camera").c_str()))
 		{
 			editorCamera_.setPosition(Vec2(0.0f));
 			editorCamera_.setZoom(1.0f);
 		}
-		ImGui::SameLine();
-		ImGui::Checkbox(loc.get("viewport.colliders").c_str(), &session_.debugDrawFlags().colliders);
-		ImGui::SameLine();
-		ImGui::Checkbox(loc.get("viewport.lights").c_str(), &session_.debugDrawFlags().lights);
-		ImGui::SameLine();
-		ImGui::Checkbox(loc.get("viewport.occluders").c_str(), &session_.debugDrawFlags().occluders);
+		wrapVpItem(smallBtnW(loc.get("viewport.focus").c_str()));
+		if (ImGui::SmallButton(loc.get("viewport.focus").c_str()))
+			focusViewportOnSelection();
 
-		if (twoRowToolbar)
+		const bool gridOn = settings_.data().showViewportGrid;
+		wrapVpItem(smallBtnW(loc.get("viewport.grid").c_str()));
+		if (gridOn)
+			pushAccentButtonStyle(accentColor_);
+		if (ImGui::SmallButton(loc.get("viewport.grid").c_str()))
 		{
-			const float lastEndX = ImGui::GetItemRectMax().x - winX;
-			if (rowRightEdge - zoomBtnW > lastEndX + ImGui::GetStyle().ItemSpacing.x)
-			{
-				ImGui::SameLine(rowRightEdge - zoomBtnW);
-				if (ImGui::SmallButton(zoomBuf))
-					editorCamera_.setZoom(1.0f);
-			}
+			settings_.data().showViewportGrid = !settings_.data().showViewportGrid;
+			settings_.save();
 		}
-		else
-		{
-			ImGui::SameLine();
-			ImGui::TextDisabled("|");
-		}
+		if (gridOn)
+			popAccentButtonStyle();
+
+		wrapVpItem(smallBtnW(loc.get("viewport.snap").c_str()));
+		if (viewportSnapToGrid_)
+			pushAccentButtonStyle(accentColor_);
+		if (ImGui::SmallButton(loc.get("viewport.snap").c_str()))
+			viewportSnapToGrid_ = !viewportSnapToGrid_;
+		if (viewportSnapToGrid_)
+			popAccentButtonStyle();
+
+		wrapVpItem(checkboxW(loc.get("viewport.colliders").c_str()));
+		ImGui::Checkbox(loc.get("viewport.colliders").c_str(), &session_.debugDrawFlags().colliders);
+		wrapVpItem(checkboxW(loc.get("viewport.lights").c_str()));
+		ImGui::Checkbox(loc.get("viewport.lights").c_str(), &session_.debugDrawFlags().lights);
+		wrapVpItem(checkboxW(loc.get("viewport.occluders").c_str()));
+		ImGui::Checkbox(loc.get("viewport.occluders").c_str(), &session_.debugDrawFlags().occluders);
 
 		struct ToolEntry
 		{
@@ -2345,8 +3042,7 @@ void EditorApp::drawViewportPanel()
 		};
 		for (size_t ti = 0; ti < 4; ++ti)
 		{
-			if (!twoRowToolbar || ti > 0)
-				ImGui::SameLine();
+			wrapVpItem(smallBtnW(loc.get(kTools[ti].key).c_str()));
 			const bool active = (toolMode_ == kTools[ti].mode);
 			if (active)
 				pushAccentButtonStyle(accentColor_);
@@ -2356,19 +3052,18 @@ void EditorApp::drawViewportPanel()
 				popAccentButtonStyle();
 		}
 
-		const float lastToolEndX = ImGui::GetItemRectMax().x - winX;
-		const float rightNeeded = twoRowToolbar ? statsW : (zoomBtnW + statsW + ImGui::GetStyle().ItemSpacing.x);
-		if (rowRightEdge - rightNeeded > lastToolEndX + ImGui::GetStyle().ItemSpacing.x)
-		{
-			ImGui::SameLine(rowRightEdge - rightNeeded);
-			if (!twoRowToolbar)
-			{
-				if (ImGui::SmallButton(zoomBuf))
-					editorCamera_.setZoom(1.0f);
-				ImGui::SameLine();
-			}
-			ImGui::TextDisabled("%s", statsBuf);
-		}
+		const auto &st = pipeline_.renderer().lastStats();
+		char zoomBuf[48] = {};
+		std::snprintf(zoomBuf, sizeof(zoomBuf), loc.get("viewport.zoom_100").c_str(), editorCamera_.zoom() * 100.0f);
+		wrapVpItem(smallBtnW(zoomBuf));
+		if (ImGui::SmallButton(zoomBuf))
+			editorCamera_.setZoom(1.0f);
+
+		char statsBuf[96] = {};
+		std::snprintf(statsBuf, sizeof(statsBuf), loc.get("viewport.stats_short").c_str(), st.drawCalls, st.emittedQuads, st.culledSprites);
+		wrapVpItem(ImGui::CalcTextSize(statsBuf).x + 6.0f * appliedUiScale_);
+		ImGui::TextDisabled("%s", statsBuf);
+		lastVpToolbarH_ = std::max(ImGui::GetFrameHeightWithSpacing() + 6.0f, ImGui::GetCursorPosY() - barStartY + 4.0f);
 	}
 	ImGui::End();
 
@@ -2390,17 +3085,13 @@ void EditorApp::drawHierarchyPanel()
 	if (ImGui::Begin(title.c_str(), &visible))
 	{
 		enableFullTitleBarDockDrag();
-		drawPanelBlankContextMenu("hierarchy", [&]() {
-			if (ImGui::MenuItem(loc.get("hierarchy.add_sprite").c_str()))
-			{
-				const Entity e = session_.createEntity("Sprite");
-				session_.setComponent(e, "Sprite", nlohmann::json{
-				                                       { "size", { 64.0f, 64.0f }            },
-                                                       { "tint", { 0.4f, 0.75f, 1.0f, 1.0f } }
-                });
-				session_.setSelectedEntity(e);
-			}
-		});
+
+		const float toolbarRightEdge = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+		auto wrapBtnSameLine = [&](const char *lbl) {
+			const float needW = ImGui::CalcTextSize(lbl).x + ImGui::GetStyle().FramePadding.x * 2.0f;
+			if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + needW <= toolbarRightEdge)
+				ImGui::SameLine();
+		};
 
 		if (ImGui::Button(loc.get("hierarchy.add_sprite").c_str()))
 		{
@@ -2411,7 +3102,7 @@ void EditorApp::drawHierarchyPanel()
             });
 			session_.setSelectedEntity(e);
 		}
-		ImGui::SameLine();
+		wrapBtnSameLine(loc.get("hierarchy.add_light").c_str());
 		if (ImGui::Button(loc.get("hierarchy.add_light").c_str()))
 		{
 			const Entity e = session_.createEntity("PointLight");
@@ -2422,7 +3113,7 @@ void EditorApp::drawHierarchyPanel()
             });
 			session_.setSelectedEntity(e);
 		}
-		ImGui::SameLine();
+		wrapBtnSameLine(loc.get("entity.delete").c_str());
 		const bool hasSel = session_.selectedEntity().isValid() && session_.scene().registry().isAlive(session_.selectedEntity());
 		ImGui::BeginDisabled(!hasSel);
 		if (ImGui::Button(loc.get("entity.delete").c_str()))
@@ -2433,11 +3124,28 @@ void EditorApp::drawHierarchyPanel()
 		ImGui::InputTextWithHint("##HierSearch", loc.get("hierarchy.search").c_str(), hierarchySearchBuf_, sizeof(hierarchySearchBuf_));
 		ImGui::Separator();
 
-		// Scene root row (supports Rename Scene modal)
-		ImGui::AlignTextToFramePadding();
-		ImGui::Text("[%s] %s", loc.get("menu.scene").c_str(), session_.scene().name().c_str());
+		// Scene root row (supports Rename Scene modal without right-edge clipping)
+		const std::string &renameLbl = loc.get("action.rename");
+		const float renameBtnW = ImGui::CalcTextSize(renameLbl.c_str()).x + ImGui::GetStyle().FramePadding.x * 2.0f;
+		const float iconSz = ImGui::GetTextLineHeightWithSpacing();
+		const float spacing = ImGui::GetStyle().ItemSpacing.x;
+		const float availRowW = ImGui::GetContentRegionAvail().x;
+		const float nameMaxX = ImGui::GetCursorScreenPos().x + std::max(40.0f, availRowW - renameBtnW - spacing);
+		drawAssetTypeIconInline(AssetType::SCENE, false, iconSz);
 		ImGui::SameLine();
-		if (ImGui::SmallButton(loc.get("action.rename").c_str()))
+		ImGui::AlignTextToFramePadding();
+		const ImVec2 namePos = ImGui::GetCursorScreenPos();
+		ImDrawList *hierDl = ImGui::GetWindowDrawList();
+		hierDl->PushClipRect(namePos, ImVec2(std::max(namePos.x + 8.0f, nameMaxX), namePos.y + ImGui::GetFrameHeight()), true);
+		ImGui::TextUnformatted(session_.scene().name().c_str());
+		hierDl->PopClipRect();
+		if (ImGui::IsItemHovered())
+			ImGui::SetTooltip("%s", session_.scene().name().c_str());
+		if (availRowW > iconSz + renameBtnW + spacing * 2.0f)
+		{
+			ImGui::SameLine(ImGui::GetCursorPosX() + std::max(0.0f, availRowW - renameBtnW));
+		}
+		if (ImGui::SmallButton(renameLbl.c_str()))
 		{
 			copyToBuffer(renameSceneNameBuf_, sizeof(renameSceneNameBuf_), session_.scene().name());
 			renameSceneError_.clear();
@@ -2448,6 +3156,7 @@ void EditorApp::drawHierarchyPanel()
 		ImGui::TextDisabled(loc.get("hierarchy.entities").c_str(), ents.size());
 
 		ImGui::BeginChild("HierarchyScroll");
+		checkChildBlankRightClick("hierarchy");
 		if (ImGui::IsWindowFocused() && hasSel && ImGui::IsKeyPressed(ImGuiKey_F2, false))
 		{
 			const auto *tag = session_.scene().registry().tryGet<TagComponent>(session_.selectedEntity());
@@ -2472,8 +3181,12 @@ void EditorApp::drawHierarchyPanel()
 			if (!entActive)
 				ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
 			const std::string label = name + "##Ent_" + std::to_string(e.raw());
-			if (ImGui::Selectable(label.c_str(), session_.selectedEntity() == e))
+			if (ImGui::Selectable(label.c_str(), session_.selectedEntity() == e, ImGuiSelectableFlags_AllowDoubleClick))
+			{
 				session_.setSelectedEntity(e);
+				if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+					focusViewportOnSelection();
+			}
 			if (!entActive)
 				ImGui::PopStyleColor();
 
@@ -2485,6 +3198,17 @@ void EditorApp::drawHierarchyPanel()
 			ImGui::PopID();
 		}
 		ImGui::EndChild();
+		drawPanelBlankContextMenu("hierarchy", [&]() {
+			if (ImGui::MenuItem(loc.get("hierarchy.add_sprite").c_str()))
+			{
+				const Entity e = session_.createEntity("Sprite");
+				session_.setComponent(e, "Sprite", nlohmann::json{
+				                                       { "size", { 64.0f, 64.0f }            },
+                                                       { "tint", { 0.4f, 0.75f, 1.0f, 1.0f } }
+                });
+				session_.setSelectedEntity(e);
+			}
+		});
 
 		if (openRenameEntityPopup_)
 		{
@@ -2531,11 +3255,12 @@ void EditorApp::drawInspectorPanel()
 	if (ImGui::Begin(title.c_str(), &visible))
 	{
 		enableFullTitleBarDockDrag();
-		drawPanelBlankContextMenu("inspector");
 		const Entity sel = session_.selectedEntity();
 		if (!sel.isValid() || !session_.scene().registry().isAlive(sel))
 		{
-			ImGui::TextDisabled("%s", loc.get("inspector.select_entity").c_str());
+			ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+			ImGui::TextWrapped("%s", loc.get("inspector.select_entity").c_str());
+			ImGui::PopStyleColor();
 		}
 		else
 		{
@@ -2865,6 +3590,74 @@ void EditorApp::drawInspectorPanel()
 						session_.removeComponent(sel, "UIElement");
 				}
 			}
+			if (auto *vp = reg.tryGet<VideoPlayerComponent>(sel))
+			{
+				if (ImGui::CollapsingHeader(loc.get("comp.video_player").c_str(), ImGuiTreeNodeFlags_DefaultOpen))
+				{
+					char vpathBuf[256] = {};
+					std::snprintf(vpathBuf, sizeof(vpathBuf), "%s", vp->video.pathHint.c_str());
+					if (ImGui::InputText(loc.get("prop.video_path").c_str(), vpathBuf, sizeof(vpathBuf), ImGuiInputTextFlags_EnterReturnsTrue))
+						session_.setComponent(sel, "VideoPlayer", nlohmann::json{
+						                                              { "video", { { "pathHint", vpathBuf } } }
+                        });
+					float vol = vp->volume;
+					if (ImGui::SliderFloat((loc.get("prop.volume") + "##VidVol").c_str(), &vol, 0.0f, 1.5f, "%.2f"))
+						session_.setComponent(sel, "VideoPlayer", nlohmann::json{
+						                                              { "volume", vol }
+                        });
+					float rate = vp->playbackRate;
+					if (ImGui::DragFloat(loc.get("prop.playback_rate").c_str(), &rate, 0.05f, 0.1f, 4.0f))
+						session_.setComponent(sel, "VideoPlayer", nlohmann::json{
+						                                              { "playbackRate", rate }
+                        });
+					bool playOnStart = vp->playOnStart;
+					if (ImGui::Checkbox((loc.get("prop.play_on_start") + "##VidPOS").c_str(), &playOnStart))
+						session_.setComponent(sel, "VideoPlayer", nlohmann::json{
+						                                              { "playOnStart", playOnStart }
+                        });
+					bool loop = vp->loop;
+					if (ImGui::Checkbox((loc.get("prop.loop") + "##VidLoop").c_str(), &loop))
+						session_.setComponent(sel, "VideoPlayer", nlohmann::json{
+						                                              { "loop", loop }
+                        });
+					bool muted = vp->muted;
+					if (ImGui::Checkbox(loc.get("prop.muted").c_str(), &muted))
+						session_.setComponent(sel, "VideoPlayer", nlohmann::json{
+						                                              { "muted", muted }
+                        });
+					bool full = vp->fullscreen;
+					if (ImGui::Checkbox(loc.get("prop.fullscreen_video").c_str(), &full))
+						session_.setComponent(sel, "VideoPlayer", nlohmann::json{
+						                                              { "fullscreen", full }
+                        });
+					if (ImGui::SmallButton(loc.format("component.remove_type", loc.get("comp.video_player")).c_str()))
+						session_.removeComponent(sel, "VideoPlayer");
+				}
+			}
+			if (reg.has<TimelinePlayerComponent>(sel))
+			{
+				if (ImGui::CollapsingHeader(loc.get("comp.timeline_player").c_str()))
+				{
+					auto &tp = reg.get<TimelinePlayerComponent>(sel);
+					bool play = tp.playing;
+					if (ImGui::Checkbox((loc.get("prop.playing") + "##TlPlay").c_str(), &play))
+						session_.setComponent(sel, "TimelinePlayer", nlohmann::json{
+						                                                 { "playing", play }
+                        });
+					bool lp = tp.loop;
+					if (ImGui::Checkbox((loc.get("prop.loop") + "##TlLoop").c_str(), &lp))
+						session_.setComponent(sel, "TimelinePlayer", nlohmann::json{
+						                                                 { "loop", lp }
+                        });
+					float spd = tp.speed;
+					if (ImGui::DragFloat((loc.get("prop.speed") + "##TlSpd").c_str(), &spd, 0.05f, 0.1f, 4.0f))
+						session_.setComponent(sel, "TimelinePlayer", nlohmann::json{
+						                                                 { "speed", spd }
+                        });
+					if (ImGui::SmallButton(loc.format("component.remove_type", loc.get("comp.timeline_player")).c_str()))
+						session_.removeComponent(sel, "TimelinePlayer");
+				}
+			}
 
 			ImGui::Separator();
 			if (ImGui::Button(loc.get("component.add").c_str(), ImVec2(-1.0f, 0.0f)))
@@ -2894,7 +3687,9 @@ void EditorApp::drawInspectorPanel()
 					{ "AudioSource2D",    "comp.audio_source2d"    },
 					{ "AudioListener2D",  "comp.audio_listener2d"  },
 					{ "UICanvas",         "comp.ui_canvas"         },
-					{ "UIElement",        "comp.ui_element"        }
+					{ "UIElement",        "comp.ui_element"        },
+					{ "TimelinePlayer",   "comp.timeline_player"   },
+					{ "VideoPlayer",      "comp.video_player"      }
 				};
 				for (const ComponentMenuEntry &entry : kComponentMenu)
 				{
@@ -2904,142 +3699,13 @@ void EditorApp::drawInspectorPanel()
 				ImGui::EndPopup();
 			}
 		}
+		drawPanelBlankContextMenu("inspector");
 	}
 	ImGui::End();
 
 	if (!visible)
 	{
 		moduleRegistry_.setVisible("inspector", false);
-		saveModuleVisibilitySettings();
-	}
-}
-
-void EditorApp::drawAssetBrowserPanel()
-{
-	if (!moduleRegistry_.isVisible("assets"))
-		return;
-
-	auto &loc = Localization::instance();
-	bool visible = true;
-	const std::string title = loc.get("panel.assets") + "###Assets";
-	if (ImGui::Begin(title.c_str(), &visible))
-	{
-		enableFullTitleBarDockDrag();
-		drawPanelBlankContextMenu("assets", [&]() {
-			if (ImGui::MenuItem(loc.get("asset.import").c_str()))
-				promptImportAssetDialog();
-			if (ImGui::MenuItem(loc.get("asset.rescan").c_str(), nullptr, false, session_.hasProject()))
-				session_.scanAssets();
-		});
-
-		pushAccentButtonStyle(accentColor_);
-		if (ImGui::Button(loc.get("asset.import").c_str()))
-			promptImportAssetDialog();
-		popAccentButtonStyle();
-
-		ImGui::SameLine();
-		ImGui::BeginDisabled(!session_.hasProject());
-		if (ImGui::Button(loc.get("asset.rescan").c_str()))
-			session_.scanAssets();
-		ImGui::EndDisabled();
-
-		ImGui::SameLine();
-		ImGui::SetNextItemWidth(-1.0f);
-		ImGui::InputTextWithHint("##AssetFilter", loc.get("asset.filter").c_str(), assetSearchBuf_, sizeof(assetSearchBuf_));
-
-		if (!assetFeedbackMsg_.empty())
-		{
-			ImGui::PushStyleColor(ImGuiCol_Text, assetFeedbackIsError_ ? toImVec4(dangerColor_) : toImVec4(successColor_));
-			ImGui::TextWrapped("%s", assetFeedbackMsg_.c_str());
-			ImGui::PopStyleColor();
-		}
-		else if (!session_.hasProject())
-		{
-			ImGui::TextDisabled("%s", loc.get("asset.no_project").c_str());
-		}
-
-		ImGui::Separator();
-		ImGui::BeginChild("AssetScroll");
-
-		if (ImGui::IsWindowFocused() && !selectedAssetPath_.empty() && ImGui::IsKeyPressed(ImGuiKey_F2, false))
-		{
-			renameAssetOldPath_ = selectedAssetPath_;
-			copyToBuffer(renameAssetNewBuf_, sizeof(renameAssetNewBuf_), Paths::toUtf8(Paths::fromUtf8(selectedAssetPath_).filename()));
-			renameAssetError_.clear();
-			showRenameAssetModal_ = true;
-			openRenameAssetPopup_ = true;
-		}
-
-		for (const auto &rec : session_.assetDb().allRecords())
-		{
-			if (assetSearchBuf_[0] != '\0' && rec.virtualPath.find(assetSearchBuf_) == std::string::npos)
-				continue;
-			const std::string typeKey = std::string("asset.type.") + AssetMeta::typeToString(rec.type);
-			const std::string rowLabel = "[" + loc.get(typeKey) + "] " + rec.virtualPath + "##Asset_" + rec.virtualPath;
-			const bool isSelected = (selectedAssetPath_ == rec.virtualPath);
-			if (ImGui::Selectable(rowLabel.c_str(), isSelected, ImGuiSelectableFlags_AllowDoubleClick))
-			{
-				selectedAssetPath_ = rec.virtualPath;
-				if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
-				{
-					if (rec.type == AssetType::SCENE)
-						requestGuardedAction(PendingAction::OPEN_SCENE_PATH, rec.virtualPath);
-					else if (rec.type == AssetType::AUDIO)
-					{
-						if (session_.audio().playSfx(rec.virtualPath, AudioBus::UI) == 0)
-						{
-							assetFeedbackMsg_ = loc.get("audio.preview_missing") + rec.virtualPath;
-							assetFeedbackIsError_ = true;
-						}
-						else
-						{
-							audioPreviewPath_ = rec.virtualPath;
-							assetFeedbackMsg_.clear();
-						}
-					}
-				}
-			}
-			if (ImGui::BeginPopupContextItem())
-			{
-				selectedAssetPath_ = rec.virtualPath;
-				if (rec.type == AssetType::SCENE && ImGui::MenuItem(loc.get("asset.open_scene").c_str()))
-					requestGuardedAction(PendingAction::OPEN_SCENE_PATH, rec.virtualPath);
-				if (rec.type == AssetType::AUDIO)
-				{
-					if (ImGui::MenuItem(loc.get("audio.play_preview").c_str()))
-					{
-						if (session_.audio().playSfx(rec.virtualPath, AudioBus::UI) == 0)
-						{
-							assetFeedbackMsg_ = loc.get("audio.preview_missing") + rec.virtualPath;
-							assetFeedbackIsError_ = true;
-						}
-						else
-						{
-							audioPreviewPath_ = rec.virtualPath;
-							assetFeedbackMsg_.clear();
-						}
-					}
-					if (ImGui::MenuItem(loc.get("audio.stop_all").c_str()))
-						session_.audio().stopAll();
-				}
-				if (ImGui::MenuItem(loc.get("asset.rename").c_str()))
-				{
-					renameAssetOldPath_ = rec.virtualPath;
-					copyToBuffer(renameAssetNewBuf_, sizeof(renameAssetNewBuf_), Paths::toUtf8(Paths::fromUtf8(rec.virtualPath).filename()));
-					renameAssetError_.clear();
-					showRenameAssetModal_ = true;
-					openRenameAssetPopup_ = true;
-				}
-				ImGui::EndPopup();
-			}
-		}
-		ImGui::EndChild();
-	}
-	ImGui::End();
-
-	if (!visible)
-	{
-		moduleRegistry_.setVisible("assets", false);
 		saveModuleVisibilitySettings();
 	}
 }
@@ -3055,25 +3721,30 @@ void EditorApp::drawConsolePanel()
 	if (ImGui::Begin(title.c_str(), &visible))
 	{
 		enableFullTitleBarDockDrag();
-		drawPanelBlankContextMenu("console", [&]() {
-			ImGui::MenuItem(loc.get("console.auto_scroll").c_str(), nullptr, &autoScrollConsole_);
-		});
 		const std::string levelTrace = loc.get("loglevel.trace");
 		const std::string levelDebug = loc.get("loglevel.debug");
 		const std::string levelInfo = loc.get("loglevel.info");
 		const std::string levelWarn = loc.get("loglevel.warn");
 		const std::string levelError = loc.get("loglevel.error");
 		const char *levels[] = { levelTrace.c_str(), levelDebug.c_str(), levelInfo.c_str(), levelWarn.c_str(), levelError.c_str() };
-		ImGui::SetNextItemWidth(90.0f * appliedUiScale_);
+		const float consoleRightEdge = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+		const float levelComboW = 90.0f * appliedUiScale_;
+		const float modInputW = 120.0f * appliedUiScale_;
+		ImGui::SetNextItemWidth(levelComboW);
 		ImGui::Combo(loc.get("console.level").c_str(), &logFilterLevel_, levels, 5);
-		ImGui::SameLine();
-		ImGui::SetNextItemWidth(130.0f * appliedUiScale_);
+		const float modTotalW = modInputW + ImGui::CalcTextSize(loc.get("console.module").c_str()).x + ImGui::GetStyle().ItemInnerSpacing.x;
+		if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + modTotalW <= consoleRightEdge)
+			ImGui::SameLine();
+		ImGui::SetNextItemWidth(modInputW);
 		ImGui::InputText(loc.get("console.module").c_str(), logModuleFilter_, sizeof(logModuleFilter_));
-		ImGui::SameLine();
+		const float autoScrollTotalW = ImGui::CalcTextSize(loc.get("console.auto_scroll").c_str()).x + ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x;
+		if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + autoScrollTotalW <= consoleRightEdge)
+			ImGui::SameLine();
 		ImGui::Checkbox(loc.get("console.auto_scroll").c_str(), &autoScrollConsole_);
 
 		ImGui::Separator();
-		ImGui::BeginChild("LogScroll", ImVec2(0, -32 * appliedUiScale_), false);
+		ImGui::BeginChild("LogScroll", ImVec2(0, -ImGui::GetFrameHeightWithSpacing()), false);
+		checkChildBlankRightClick("console");
 		const bool isLight = (settings_.data().theme == EditorTheme::LIGHT_STUDIO);
 		for (const LogEntry &entry : Log::instance().recentEntries())
 		{
@@ -3105,6 +3776,9 @@ void EditorApp::drawConsolePanel()
 				VERYA_LOG_ERROR("REPL", err);
 			luaReplBuf_[0] = '\0';
 		}
+		drawPanelBlankContextMenu("console", [&]() {
+			ImGui::MenuItem(loc.get("console.auto_scroll").c_str(), nullptr, &autoScrollConsole_);
+		});
 	}
 	ImGui::End();
 
@@ -3126,11 +3800,12 @@ void EditorApp::drawProfilerPanel()
 	if (ImGui::Begin(title.c_str(), &visible))
 	{
 		enableFullTitleBarDockDrag();
-		drawPanelBlankContextMenu("profiler");
 		const float fps = clock_.fps();
 		const float ms = (fps > 0.001f) ? (1000.0f / fps) : 0.0f;
-		ImGui::Text(loc.get("profiler.fps").c_str(), fps, ms);
-		ImGui::TextDisabled(loc.get("profiler.gpu").c_str(), rhi_.gpuName().c_str());
+		ImGui::TextWrapped(loc.get("profiler.fps").c_str(), fps, ms);
+		ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+		ImGui::TextWrapped(loc.get("profiler.gpu").c_str(), rhi_.gpuName().c_str());
+		ImGui::PopStyleColor();
 		ImGui::Separator();
 
 		const auto &st = pipeline_.renderer().lastStats();
@@ -3150,6 +3825,7 @@ void EditorApp::drawProfilerPanel()
 		    0.0f,
 		    33.3f,
 		    ImVec2(-1.0f, 64.0f * appliedUiScale_));
+		drawPanelBlankContextMenu("profiler");
 	}
 	ImGui::End();
 
@@ -3381,6 +4057,7 @@ void EditorApp::drawSettingsModal()
 					loc.setLanguageByCode(settings_.data().language);
 					buildBaseThemeStyle();
 					applyUiScale();
+					applyWindowMode(WindowMode::WINDOWED);
 					copyToBuffer(settingsDefaultProjBuf_, sizeof(settingsDefaultProjBuf_), settings_.data().defaultProjectDir);
 					copyToBuffer(settingsDefaultExportBuf_, sizeof(settingsDefaultExportBuf_), settings_.data().defaultExportDir);
 					syncExportBufferFromSettings();
@@ -3414,6 +4091,14 @@ void EditorApp::drawSettingsModal()
 					applyUiScale();
 					settings_.save();
 				}
+
+				const std::string wmWin = loc.get("window.mode.windowed");
+				const std::string wmBdr = loc.get("window.mode.borderless");
+				const std::string wmFul = loc.get("window.mode.fullscreen");
+				const char *winModes[] = { wmWin.c_str(), wmBdr.c_str(), wmFul.c_str() };
+				int wmIdx = static_cast<int>(window_.windowMode());
+				if (ImGui::Combo(loc.get("window.mode").c_str(), &wmIdx, winModes, 3))
+					applyWindowMode(static_cast<WindowMode>(std::clamp(wmIdx, 0, 2)));
 
 				ImGui::Spacing();
 				bool grid = settings_.data().showViewportGrid;
@@ -4085,8 +4770,10 @@ void EditorApp::drawDeleteProjectModal()
 		}
 
 		ImGui::Separator();
-		pushAccentButtonStyle(dangerColor_);
-		if (ImGui::Button(loc.get("action.delete").c_str()))
+		bool cancelDeleteProj = false;
+		bool confirmDeleteProj = false;
+		drawDeleteModalFooter(cancelDeleteProj, confirmDeleteProj);
+		if (confirmDeleteProj)
 		{
 			rhi_.waitIdle();
 			if (videoRecorder_.isRecording())
@@ -4111,9 +4798,7 @@ void EditorApp::drawDeleteProjectModal()
 				deleteProjError_ = loc.get("project.delete_failed") + res.errorMessage;
 			}
 		}
-		popAccentButtonStyle();
-		ImGui::SameLine();
-		if (ImGui::Button(loc.get("action.cancel").c_str()))
+		else if (cancelDeleteProj)
 		{
 			showDeleteProjModal_ = false;
 			ImGui::CloseCurrentPopup();
@@ -4138,7 +4823,7 @@ void EditorApp::drawDeleteEntityModal()
 	ImGui::SetNextWindowSizeConstraints(ImVec2(modalW, 0.0f), ImVec2(modalW, vp->WorkSize.y * 0.85f));
 	if (ImGui::BeginPopupModal(modalTitle.c_str(), &showDeleteEntityModal_, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings))
 	{
-		if (!showDeleteEntityModal_ || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+		if (!showDeleteEntityModal_)
 		{
 			showDeleteEntityModal_ = false;
 			ImGui::CloseCurrentPopup();
@@ -4147,17 +4832,17 @@ void EditorApp::drawDeleteEntityModal()
 		ImGui::TextWrapped(loc.get("hierarchy.delete_confirm").c_str(), deleteEntityName_.c_str());
 		ImGui::Separator();
 
-		pushAccentButtonStyle(dangerColor_);
-		if (ImGui::Button(loc.get("action.delete").c_str()))
+		bool cancelDel = false;
+		bool confirmDel = false;
+		drawDeleteModalFooter(cancelDel, confirmDel);
+		if (confirmDel)
 		{
 			if (deleteEntityTarget_.isValid())
 				session_.deleteEntity(deleteEntityTarget_);
 			showDeleteEntityModal_ = false;
 			ImGui::CloseCurrentPopup();
 		}
-		popAccentButtonStyle();
-		ImGui::SameLine();
-		if (ImGui::Button(loc.get("action.cancel").c_str()))
+		else if (cancelDel)
 		{
 			showDeleteEntityModal_ = false;
 			ImGui::CloseCurrentPopup();

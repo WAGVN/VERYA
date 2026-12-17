@@ -1,6 +1,7 @@
 #include <verya/editor/EditorSettings.h>
 #include <verya/core/Log.h>
 #include <verya/platform/Paths.h>
+#include <verya/platform/Window.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cctype>
@@ -155,6 +156,8 @@ bool EditorSettings::load(const std::filesystem::path &filePath)
 		loaded.uiScale = std::clamp(doc.value("uiScale", 1.0f), 0.75f, 2.5f);
 		loaded.showViewportGrid = doc.value("showViewportGrid", true);
 		loaded.theme = themeFromString(doc.value("theme", std::string("dark_slate")));
+		loaded.windowMode = Window::modeToString(Window::modeFromString(doc.value("windowMode", std::string("windowed"))));
+		loaded.layoutSchemaVersion = doc.value("layoutSchemaVersion", uint32(1));
 		loaded.defaultProjectDir = doc.value("defaultProjectDir", defaultProjectsRoot());
 		if (loaded.defaultProjectDir.empty())
 			loaded.defaultProjectDir = defaultProjectsRoot();
@@ -198,6 +201,17 @@ bool EditorSettings::load(const std::filesystem::path &filePath)
 			}
 		}
 
+		if (doc.contains("fsExpandedDirs") && doc["fsExpandedDirs"].is_array())
+		{
+			for (const auto &d : doc["fsExpandedDirs"])
+			{
+				if (d.is_string())
+					loaded.fsExpandedDirs.push_back(d.get<std::string>());
+			}
+		}
+		loaded.fsGridView = doc.value("fsGridView", false);
+		loaded.fsLeftPaneWidth = std::clamp(doc.value("fsLeftPaneWidth", 210.0f), 110.0f, 520.0f);
+
 		data_ = std::move(loaded);
 		return true;
 	}
@@ -224,6 +238,8 @@ bool EditorSettings::save(const std::filesystem::path &filePath) const
 	doc["uiScale"] = std::clamp(data_.uiScale, 0.75f, 2.5f);
 	doc["showViewportGrid"] = data_.showViewportGrid;
 	doc["theme"] = themeToString(data_.theme);
+	doc["windowMode"] = Window::modeToString(Window::modeFromString(data_.windowMode));
+	doc["layoutSchemaVersion"] = data_.layoutSchemaVersion;
 	doc["defaultProjectDir"] = data_.defaultProjectDir;
 	doc["defaultExportDir"] = data_.defaultExportDir;
 
@@ -249,6 +265,10 @@ bool EditorSettings::save(const std::filesystem::path &filePath) const
 		scObj[kv.first] = kv.second;
 	doc["shortcuts"] = scObj;
 
+	doc["fsExpandedDirs"] = data_.fsExpandedDirs;
+	doc["fsGridView"] = data_.fsGridView;
+	doc["fsLeftPaneWidth"] = data_.fsLeftPaneWidth;
+
 	const std::string dump = doc.dump(2) + "\n";
 	std::ofstream out(target, std::ios::out | std::ios::binary | std::ios::trunc);
 	if (!out.is_open())
@@ -264,10 +284,15 @@ void EditorSettings::resetPreferences()
 	data_.uiScale = 1.0f;
 	data_.showViewportGrid = true;
 	data_.theme = EditorTheme::DARK_SLATE;
+	data_.windowMode = "windowed";
+	data_.layoutSchemaVersion = CURRENT_LAYOUT_SCHEMA_VERSION;
 	data_.defaultProjectDir = defaultProjectsRoot();
 	data_.defaultExportDir = "dist";
 	data_.moduleVisibility.clear();
 	data_.customShortcuts.clear();
+	data_.fsExpandedDirs.clear();
+	data_.fsGridView = false;
+	data_.fsLeftPaneWidth = 210.0f;
 }
 
 void EditorSettings::recordRecentProject(const std::string &name, const std::string &projectDir)

@@ -113,6 +113,7 @@ target_link_libraries(verya_core PUBLIC
 if(WIN32)
 	target_link_libraries(verya_core PUBLIC Dbghelp)
 endif()
+target_link_libraries(verya_core PRIVATE ffmpeg_libs)
 
 # ==============================================================================
 # verya_runtime (Standalone Game Executable - ZERO Editor Dependencies)

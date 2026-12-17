@@ -255,8 +255,10 @@ void Localization::loadBuiltinStrings()
 	add("action.create", "Create", "创建");
 	add("action.open", "Open", "打开");
 	add("action.remove", "Remove", "移除");
+	add("action.delete", "Delete", "删除");
 	add("action.rename", "Rename", "重命名");
 	add("action.close", "Close", "关闭");
+	add("action.exit", "Exit", "退出");
 	add("action.reset", "Reset", "重置");
 	add("action.undo", "Undo", "撤销");
 	add("action.redo", "Redo", "重做");
@@ -289,7 +291,7 @@ void Localization::loadBuiltinStrings()
 	add("launcher.err_create_failed", "Failed to create project at the specified location.", "无法在指定路径创建项目。");
 
 	add("settings.title", "Settings", "设置中心");
-	add("settings.tooltip", "Settings (Ctrl+,)", "设置 (Ctrl+,)");
+	add("settings.tooltip", "Settings", "设置");
 	add("settings.tab.general", "General", "通用");
 	add("settings.tab.appearance", "Appearance", "外观");
 	add("settings.tab.paths", "Paths", "路径");
@@ -297,12 +299,12 @@ void Localization::loadBuiltinStrings()
 	add("settings.language", "Interface Language", "界面语言");
 	add("settings.ui_scale", "Manual UI Scale", "界面缩放比例");
 	add("settings.follow_dpi", "Follow System DPI Scaling", "跟随系统 DPI 缩放");
-	add("settings.effective_scale", "Effective Scale: %.0f%% (Ctrl+ / Ctrl- / Ctrl+0)", "实际生效缩放: %.0f%% (Ctrl+ / Ctrl- / Ctrl+0)");
+	add("settings.effective_scale", "Effective Scale: %.0f%%", "实际生效缩放: %.0f%%");
 	add("settings.theme", "Color Theme", "主题风格");
 	add("settings.theme.dark_slate", "Dark Slate", "深空灰蓝（默认）");
 	add("settings.theme.light_studio", "Light Studio", "浅色工作室");
 	add("settings.theme.midnight_blue", "Midnight Blue", "午夜深蓝");
-	add("settings.show_grid", "Show Viewport World Grid", "显示视口世界网格");
+	add("settings.show_grid", "Show Viewport World Grid", "显示视窗世界网格");
 	add("settings.default_project_dir", "Default New Project Location", "新建项目默认存放目录");
 	add("settings.default_export_dir", "Default Game Export Directory", "默认游戏导出目录");
 	add("settings.recent_section", "Recent Projects Management", "最近项目管理");
@@ -332,20 +334,22 @@ void Localization::loadBuiltinStrings()
 	add("scene.rename_file_opt", "Also rename scene file (.vscene)", "同时重命名场景文件 (.vscene)");
 	add("hierarchy.rename_entity", "Rename Entity", "重命名实体");
 	add("hierarchy.no_project", "Standalone Scratch Scene (Open a project to persist assets)", "临时草稿场景（打开项目以管理与持久化资产）");
-	add("panel.viewport", "Viewport", "视口");
+	add("panel.viewport", "Viewport", "视窗");
 	add("panel.hierarchy", "Scene Hierarchy", "场景层级");
 	add("panel.inspector", "Inspector", "属性检查器");
 	add("panel.assets", "Asset Browser", "资源浏览器");
 	add("panel.console", "Console", "控制台");
 	add("panel.debug", "Debug Draw", "调试绘制");
 	add("entity.create", "Create Entity", "创建实体");
-	add("entity.delete", "Delete Entity", "删除实体");
+	add("entity.delete", "Delete", "删除");
 	add("component.add", "Add Component", "添加组件");
 	add("component.remove", "Remove Component", "移除组件");
 	add("component.remove_type", "Remove {0}", "移除 {0}");
 	add("status.scene", "Scene: %s | %.0f FPS", "场景: %s | %.0f FPS");
 
 	add("viewport.grid", "Grid", "网格");
+	add("viewport.snap", "Snap", "吸附");
+	add("viewport.focus", "Focus", "聚焦");
 	add("viewport.colliders", "Colliders", "碰撞体");
 	add("viewport.lights", "Lights", "灯光");
 	add("viewport.occluders", "Occluders", "遮挡体");
@@ -358,7 +362,7 @@ void Localization::loadBuiltinStrings()
 	add("hierarchy.entities", "Entities: %zu", "实体数: %zu");
 	add("common.entity", "Entity", "实体");
 
-	add("inspector.select_entity", "Select an entity in Hierarchy or Viewport", "请在层级或视口中选择一个实体");
+	add("inspector.select_entity", "Select an entity in Hierarchy or Viewport", "请在层级或视窗中选择一个实体");
 	add("prop.name", "Name", "名称");
 	add("prop.position", "Position", "位置");
 	add("prop.rotation", "Rotation", "旋转");
@@ -436,6 +440,8 @@ void Localization::loadBuiltinStrings()
 	add("asset.type.tilemap", "tilemap", "瓦片地图");
 	add("asset.type.font", "font", "字体");
 	add("asset.type.atlas", "atlas", "图集");
+	add("asset.type.video", "video", "视频");
+	add("asset.type.folder", "folder", "文件夹");
 	add("asset.type.unknown", "unknown", "未知");
 
 	add("console.level", "Level", "级别");
@@ -470,8 +476,8 @@ void Localization::loadBuiltinStrings()
 
 	add("project.delete", "Delete Project...", "删除项目...");
 	add("project.delete_current", "Delete Current Project...", "删除当前项目...");
-	add("project.delete_title", "Delete Project Confirmation", "确认删除项目");
-	add("project.delete_confirm", "Permanently delete project '%s' and all its files from disk?\nPath: %s\nThis action cannot be undone!", "确定从磁盘永久删除项目“%s”及其全部文件吗？\n路径: %s\n此操作不可恢复！");
+	add("project.delete_title", "Confirm Delete Project", "确认删除项目");
+	add("project.delete_confirm", "Delete project '%s' and all its files from disk?\nPath: %s\nThis action cannot be undone!", "确定从磁盘删除项目“%s”及其全部文件吗？\n路径: %s\n此操作不可恢复！");
 	add("project.delete_failed", "Failed to delete project directory: ", "删除项目目录失败: ");
 
 	add("settings.reset_settings", "Reset Default Settings", "恢复默认设置");
@@ -494,17 +500,17 @@ void Localization::loadBuiltinStrings()
 	add("shortcut.undo", "Undo", "撤销");
 	add("shortcut.redo", "Redo", "重做");
 	add("shortcut.open_settings", "Open Settings", "打开设置中心");
-	add("shortcut.tool_move", "Viewport Tool: Move", "视口工具：移动");
-	add("shortcut.tool_rotate", "Viewport Tool: Rotate", "视口工具：旋转");
-	add("shortcut.tool_scale", "Viewport Tool: Scale", "视口工具：缩放");
-	add("shortcut.tool_shear", "Viewport Tool: Shear", "视口工具：剪切");
-	add("shortcut.reset_camera", "Viewport: Reset Camera", "视口：重置相机");
+	add("shortcut.tool_move", "Viewport Tool: Move", "视窗工具：移动");
+	add("shortcut.tool_rotate", "Viewport Tool: Rotate", "视窗工具：旋转");
+	add("shortcut.tool_scale", "Viewport Tool: Scale", "视窗工具：缩放");
+	add("shortcut.tool_shear", "Viewport Tool: Shear", "视窗工具：剪切");
+	add("shortcut.reset_camera", "Viewport: Reset Camera", "视窗：重置相机");
 	add("shortcut.duplicate_entity", "Copy Selected Entity", "复制选中实体");
 	add("shortcut.paste_entity", "Paste Entity", "粘贴实体");
 
 	add("hierarchy.eye_toggle", "Toggle Visibility (Active in Scene)", "切换实体可见性（睁眼可见 / 闭眼隐藏）");
-	add("hierarchy.delete_title", "Delete Entity", "删除实体");
-	add("hierarchy.delete_confirm", "Delete entity '%s' from the scene? (Undoable via Ctrl+Z)", "确定从场景中删除实体“%s”吗？（可通过 Ctrl+Z 撤销）");
+	add("hierarchy.delete_title", "Delete", "删除");
+	add("hierarchy.delete_confirm", "Delete entity '%s' from the scene?", "确定从场景中删除实体“%s”吗？");
 	add("ctx.rename", "Rename", "重命名");
 	add("ctx.change_type", "Change Type", "更改类型");
 	add("ctx.add_script", "Add Script...", "添加脚本...");
@@ -552,7 +558,7 @@ void Localization::loadBuiltinStrings()
 
 	add("panel.render_debug", "Render Debug", "渲染调试");
 	add("render.target_view", "Inspect Target", "查看渲染目标");
-	add("render.apply_to_viewport", "Show Target in Viewport", "在主视口显示该目标");
+	add("render.apply_to_viewport", "Show Target in Viewport", "在主视窗显示该目标");
 	add("render.target.final", "Final Output", "最终输出 (Final)");
 	add("render.target.albedo", "G-Buffer Albedo", "G-Buffer 颜色 (Albedo)");
 	add("render.target.normal", "G-Buffer Normal", "G-Buffer 法线 (Normal)");
@@ -565,6 +571,68 @@ void Localization::loadBuiltinStrings()
 	add("render.rec_start_png", "Record PNG Sequence...", "录制 PNG 序列...");
 	add("render.rec_stop", "Stop Recording (%u frames)", "停止录制 (%u 帧)");
 	add("render.rec_status", "Saved capture: ", "已保存采集文件: ");
+
+	// Milestone 11: File System Panel, Timeline Animation, Video Playback
+	add("panel.filesystem", "File System", "文件系统");
+	add("panel.timeline", "Animation Timeline", "动画时间轴");
+	add("fs.tab.folder", "Folder View", "文件夹视图");
+	add("fs.tab.assets", "Asset View", "资产视图");
+	add("fs.back", "Back", "后退");
+	add("fs.forward", "Forward", "前进");
+	add("fs.up", "Up", "上一级");
+	add("fs.refresh", "Refresh", "刷新");
+	add("fs.new_folder", "New Folder...", "新建文件夹...");
+	add("fs.new_file", "New File...", "新建文件...");
+	add("fs.view_list", "List", "列表");
+	add("fs.view_grid", "Grid", "网格");
+	add("fs.search", "Search files...", "搜索文件...");
+	add("fs.root_name", "Project Root", "项目根目录");
+	add("fs.open", "Open", "打开");
+	add("fs.cut", "Cut", "剪切");
+	add("fs.copy", "Copy", "复制");
+	add("fs.paste", "Paste", "粘贴");
+	add("fs.rename", "Rename", "重命名");
+	add("fs.reveal_explorer", "Reveal in Explorer", "在资源管理器中打开");
+	add("fs.delete_title", "Delete", "删除");
+	add("fs.delete_confirm", "Delete '%s'?", "确定删除“%s”吗？");
+	add("fs.delete_multi_confirm", "Delete %zu selected item(s)?", "确定删除选中的 %zu 个项目吗？");
+	add("fs.collapse_all", "Collapse All", "全部折叠");
+	add("fs.create_folder_title", "Create New Folder", "新建文件夹");
+	add("fs.create_file_title", "Create New File", "新建文件");
+	add("fs.item_name", "Name", "名称");
+	add("fs.empty_dir", "Folder is empty", "当前文件夹为空");
+	add("fs.preview_texture", "Texture Preview", "纹理预览");
+	add("fs.preview_video", "Video Preview", "视频预览");
+	add("fs.preview_missing", "Preview failed: missing or unsupported file -> ", "预览失败（文件缺失或格式不支持）：");
+
+	add("comp.timeline_player", "Timeline Player", "时间轴动画播放器");
+	add("comp.video_player", "Video Player", "视频播放器");
+	add("timeline.attach_prompt", "Attach a Timeline Player component to edit keyframe animations for the selected entity.", "请为当前实体添加“时间轴动画播放器”组件以编辑关键帧动画。");
+	add("timeline.attach_btn", "Add Timeline Player", "添加时间轴动画组件");
+	add("timeline.add_key", "+ Keyframe", "+ 添加关键帧");
+	add("timeline.del_key", "Delete Keyframe", "删除关键帧");
+	add("timeline.duration", "Duration (s)", "时长 (秒)");
+	add("timeline.time", "Time", "当前时间");
+	add("timeline.track", "Track", "属性轨道");
+	add("timeline.interp", "Interpolation", "插值方式");
+	add("timeline.value", "Value", "关键帧数值");
+	add("timeline.curves", "Curve Preview", "曲线预览");
+
+	add("prop.video_path", "Video Path", "视频路径");
+	add("prop.muted", "Muted", "静音");
+	add("prop.playback_rate", "Playback Rate", "播放倍速");
+	add("prop.fullscreen_video", "Fullscreen Display", "全屏铺满显示");
+	add("video.play", "Play", "播放");
+	add("video.pause", "Pause", "暂停");
+	add("video.stop", "Stop", "停止");
+	add("video.seek", "Seek (s)", "跳转 (秒)");
+	add("video.status_fmt", "%dx%d | %.2f / %.2f s", "%dx%d | %.2f / %.2f 秒");
+
+	// Window Display Modes
+	add("window.mode", "Window Mode", "窗口模式");
+	add("window.mode.windowed", "Windowed", "窗口");
+	add("window.mode.borderless", "Borderless Window", "无边框窗口");
+	add("window.mode.fullscreen", "Fullscreen", "全屏");
 }
 
 }

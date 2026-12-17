@@ -1,6 +1,8 @@
 #ifndef CLASS_VERYA_EDITOR_SESSION
 #define CLASS_VERYA_EDITOR_SESSION
 
+#include <verya/animation/KeyframeTimeline.h>
+#include <verya/animation/TweenSystem.h>
 #include <verya/assets/AssetDatabase.h>
 #include <verya/assets/HotReload.h>
 #include <verya/assets/VFS.h>
@@ -16,6 +18,7 @@
 #include <verya/physics/PhysicsWorld2D.h>
 #include <verya/platform/Input.h>
 #include <verya/scripting/LuaEngine.h>
+#include <verya/video/VideoPlayer.h>
 #include <nlohmann/json.hpp>
 #include <string>
 
@@ -45,6 +48,13 @@ struct AssetRenameResult
 struct ProjectDeleteResult
 {
 	bool success = false;
+	std::string errorMessage;
+};
+
+struct FileOpResult
+{
+	bool success = false;
+	std::string resultPath;
 	std::string errorMessage;
 };
 
@@ -78,9 +88,14 @@ class EditorSession
 	bool createSceneFile(const std::string &sceneName, const std::string &relativePath = "");
 	bool renameScene(const std::string &newSceneName);
 
-	/// Asset management (undoable via CommandBus)
+	/// Asset & File System management (undoable via CommandBus)
 	AssetImportResult importAsset(const std::string &sourceFilePath, const std::string &targetSubdir = "");
 	AssetRenameResult renameAsset(const std::string &oldVirtualPath, const std::string &newNameOrPath);
+	FileOpResult createFolder(const std::string &virtualPath);
+	FileOpResult createFile(const std::string &virtualPath, const std::string &initialContent = "");
+	FileOpResult deletePath(const std::string &virtualPath);
+	FileOpResult movePath(const std::string &srcVirtualPath, const std::string &dstVirtualPath);
+	FileOpResult copyPath(const std::string &srcVirtualPath, const std::string &dstVirtualPath);
 
 	/// Undoable/redoable entity & component commands
 	Entity createEntity(const std::string &name = "Entity", Entity parent = INVALID_ENTITY);
@@ -128,6 +143,8 @@ class EditorSession
 	LuaEngine &lua() { return lua_; }
 	HotReloadManager &hotReload() { return hotReload_; }
 	AnimationLibrary &animationLibrary() { return animLib_; }
+	TweenSystem &tweens() { return tweens_; }
+	VideoSystem &videos() { return videos_; }
 
 	PlayState playState() const { return playState_; }
 	const std::string &projectDir() const { return projectDir_; }
@@ -158,6 +175,8 @@ class EditorSession
 	ParticleSystem particles_;
 	AudioEngine audio_;
 	AnimationLibrary animLib_;
+	TweenSystem tweens_;
+	VideoSystem videos_;
 	Time clock_;
 	LuaEngine lua_;
 	std::string prePlaySceneSnapshot_;

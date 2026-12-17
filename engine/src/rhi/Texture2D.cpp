@@ -99,6 +99,21 @@ bool Texture2D::createFromR8(
 	return true;
 }
 
+bool Texture2D::updateRGBA8(
+    nvrhi::IDevice *device,
+    nvrhi::ICommandList *cmdList,
+    const uint8 *pixels)
+{
+	if (!device || !cmdList || !texture_ || !pixels || width_ == 0 || height_ == 0)
+		return false;
+
+	cmdList->open();
+	cmdList->writeTexture(texture_, 0, 0, pixels, static_cast<size_t>(width_) * 4);
+	cmdList->close();
+	device->executeCommandList(cmdList);
+	return true;
+}
+
 bool Texture2D::updateR8(
     nvrhi::IDevice *device,
     nvrhi::ICommandList *cmdList,

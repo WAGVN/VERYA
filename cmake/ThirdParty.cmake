@@ -123,6 +123,14 @@ FetchContent_Declare(
 	GIT_TAG a8b2df20604bc8a7cac4887d3c6b75e72c4742db
 )
 
+# FFmpeg 8.1 official source repository (compiled statically with MSVC via cmake/build_ffmpeg_static.ps1)
+FetchContent_Declare(
+	ffmpeg_src
+	GIT_REPOSITORY https://github.com/FFmpeg/FFmpeg.git
+	GIT_TAG n8.1
+	GIT_SHALLOW TRUE
+)
+
 # doctest v2.4.11
 set(DOCTEST_WITH_TESTS OFF CACHE BOOL "" FORCE)
 set(DOCTEST_WITH_MAIN_IN_STATIC_LIB OFF CACHE BOOL "" FORCE)
@@ -165,6 +173,11 @@ if(NOT imgui_POPULATED)
 	FetchContent_Populate(imgui)
 endif()
 
+FetchContent_GetProperties(ffmpeg_src)
+if(NOT ffmpeg_src_POPULATED)
+	FetchContent_Populate(ffmpeg_src)
+endif()
+
 # Lua static library target
 file(GLOB LUA_SOURCES "${lua_SOURCE_DIR}/*.c")
 list(FILTER LUA_SOURCES EXCLUDE REGEX ".*/(lua|luac|onelua)\\.c$")
@@ -198,4 +211,41 @@ target_link_libraries(imgui_static PUBLIC glfw)
 target_compile_definitions(imgui_static PUBLIC IMGUI_DISABLE_OBSOLETE_FUNCTIONS)
 if(MSVC)
 	target_compile_options(imgui_static PRIVATE /W3 /utf-8)
+endif()
+
+# FFmpeg 8.1 LGPL static libraries (compiled natively with MSVC; zero external DLLs required)
+set(VERYA_FFMPEG_BUILD_DIR "${CMAKE_BINARY_DIR}/_deps/ffmpeg-static-build")
+set(VERYA_FFMPEG_INSTALL_DIR "${CMAKE_BINARY_DIR}/_deps/ffmpeg-static-install")
+set(VERYA_FFMPEG_STAMP "ffmpeg-8.1-msvc-x64-lgpl-static-v2")
+
+if(WIN32)
+	find_program(VERYA_POWERSHELL_EXE NAMES pwsh powershell REQUIRED)
+	execute_process(
+		COMMAND "${VERYA_POWERSHELL_EXE}" -NoProfile -ExecutionPolicy Bypass -File "${CMAKE_CURRENT_SOURCE_DIR}/cmake/build_ffmpeg_static.ps1"
+			-SourceDir "${ffmpeg_src_SOURCE_DIR}"
+			-BuildDir "${VERYA_FFMPEG_BUILD_DIR}"
+			-InstallDir "${VERYA_FFMPEG_INSTALL_DIR}"
+			-StampContent "${VERYA_FFMPEG_STAMP}"
+		RESULT_VARIABLE VERYA_FFMPEG_BUILD_RESULT
+	)
+	if(NOT VERYA_FFMPEG_BUILD_RESULT EQUAL 0)
+		message(FATAL_ERROR "Failed to build static FFmpeg 8.1 libraries (exit code ${VERYA_FFMPEG_BUILD_RESULT})")
+	endif()
+endif()
+
+add_library(ffmpeg_libs INTERFACE)
+target_include_directories(ffmpeg_libs INTERFACE "${VERYA_FFMPEG_INSTALL_DIR}/include")
+target_link_libraries(ffmpeg_libs INTERFACE
+	"${VERYA_FFMPEG_INSTALL_DIR}/lib/avformat.lib"
+	"${VERYA_FFMPEG_INSTALL_DIR}/lib/avcodec.lib"
+	"${VERYA_FFMPEG_INSTALL_DIR}/lib/swscale.lib"
+	"${VERYA_FFMPEG_INSTALL_DIR}/lib/swresample.lib"
+	"${VERYA_FFMPEG_INSTALL_DIR}/lib/avutil.lib"
+)
+if(WIN32)
+	target_link_libraries(ffmpeg_libs INTERFACE Bcrypt)
+endif()
+if(MSVC)
+	# FFmpeg static C archives are built with /MD; avoid LNK4098 in Debug (/MDd) links
+	target_link_options(ffmpeg_libs INTERFACE $<$<CONFIG:Debug>:/NODEFAULTLIB:msvcrt.lib>)
 endif()

@@ -133,6 +133,14 @@ class AudioEngine
 	uint32 sampleRate() const;
 	uint32 channels() const;
 
+	/// Real-time interleaved float32 PCM stream channel (used for audio/video playback)
+	uint64 createPcmStream(uint32 sampleRate, uint32 channels, AudioBus bus = AudioBus::MUSIC);
+	void pushPcmFrames(uint64 streamId, const float *interleavedFrames, uint32 frameCount);
+	void clearPcmStream(uint64 streamId);
+	void setPcmStreamVolume(uint64 streamId, float volume);
+	void setPcmStreamPaused(uint64 streamId, bool paused);
+	void destroyPcmStream(uint64 streamId);
+
   private:
 	struct Impl;
 	std::unique_ptr<Impl> impl_;

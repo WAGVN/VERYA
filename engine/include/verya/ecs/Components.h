@@ -350,6 +350,34 @@ struct UIElementComponent
 	bool interactive = true;
 };
 
+/// Keyframe timeline animation player component (tracks/curves editable in Timeline panel)
+struct TimelinePlayerComponent
+{
+	AssetRef clip;
+	std::string inlineClipJson = "{}";
+	float elapsed = 0.0f;
+	float speed = 1.0f;
+	bool playing = true;
+	bool loop = true;
+};
+
+/// 2D/Cutscene video player component backed by FFmpeg and VFS
+struct VideoPlayerComponent
+{
+	AssetRef video;
+	bool playOnStart = true;
+	bool loop = false;
+	float volume = 1.0f;
+	bool muted = false;
+	float playbackRate = 1.0f;
+	bool fullscreen = false;
+	Vec2 size{ 640.0f, 360.0f };
+	Color tint = Color::white();
+	int16 layer = 20;
+	int16 depth = 0;
+	bool visible = true;
+};
+
 }
 
 #endif

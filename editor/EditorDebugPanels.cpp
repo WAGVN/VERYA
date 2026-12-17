@@ -71,10 +71,9 @@ void EditorApp::drawAudioDebugPanel()
 	if (ImGui::Begin(title.c_str(), &visible))
 	{
 		enableFullTitleBarDockDrag();
-		drawPanelBlankContextMenu("audio_debug");
 
 		AudioEngine &audio = session_.audio();
-		ImGui::Text(loc.get("audio.device").c_str(), audio.deviceName().c_str(), audio.sampleRate(), audio.channels());
+		ImGui::TextWrapped(loc.get("audio.device").c_str(), audio.deviceName().c_str(), audio.sampleRate(), audio.channels());
 		if (audio.isUsingNullDevice())
 		{
 			ImGui::PushStyleColor(ImGuiCol_Text, toImVec4(dangerColor_));
@@ -167,7 +166,9 @@ void EditorApp::drawAudioDebugPanel()
 			auto &reg = session_.scene().registry();
 			if (!sel.isValid() || !reg.isAlive(sel) || !reg.has<AudioSource2DComponent>(sel))
 			{
-				ImGui::TextDisabled("%s", loc.get("inspector.select_entity").c_str());
+				ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+				ImGui::TextWrapped("%s", loc.get("inspector.select_entity").c_str());
+				ImGui::PopStyleColor();
 			}
 			else
 			{
@@ -193,7 +194,7 @@ void EditorApp::drawAudioDebugPanel()
 					srcPos = tr->position;
 
 				const AudioSpatialParams sp = AudioEngine::compute2DSpatial(audio.listenerPosition(), srcPos, src.minDistance, src.maxDistance);
-				ImGui::Text(loc.get("audio.spatial_info").c_str(), sp.pan, sp.attenuation * 100.0f, src.minDistance, src.maxDistance);
+				ImGui::TextWrapped(loc.get("audio.spatial_info").c_str(), sp.pan, sp.attenuation * 100.0f, src.minDistance, src.maxDistance);
 
 				// Visual 2D pan & attenuation bar
 				const ImVec2 barPos = ImGui::GetCursorScreenPos();
@@ -222,6 +223,7 @@ void EditorApp::drawAudioDebugPanel()
 					audio.stopAllSfx();
 			}
 		}
+		drawPanelBlankContextMenu("audio_debug");
 	}
 	ImGui::End();
 
@@ -243,7 +245,6 @@ void EditorApp::drawRenderDebugPanel()
 	if (ImGui::Begin(title.c_str(), &visible))
 	{
 		enableFullTitleBarDockDrag();
-		drawPanelBlankContextMenu("render_debug");
 
 		const char *viewKeys[] = {
 			"render.target.final",
@@ -335,6 +336,7 @@ void EditorApp::drawRenderDebugPanel()
 
 		if (!captureFeedbackMsg_.empty())
 			ImGui::TextWrapped("%s", captureFeedbackMsg_.c_str());
+		drawPanelBlankContextMenu("render_debug");
 	}
 	ImGui::End();
 

@@ -1,4 +1,5 @@
 #include <verya/scripting/LuaEngine.h>
+#include <verya/animation/TweenSystem.h>
 #include <verya/audio/AudioEngine.h>
 #include <verya/core/Localization.h>
 #include <verya/core/Log.h>
@@ -9,6 +10,7 @@
 #include <verya/physics/PhysicsWorld2D.h>
 #include <verya/platform/Input.h>
 #include <verya/ui/UISystem.h>
+#include <verya/video/VideoPlayer.h>
 
 extern "C"
 {
@@ -45,7 +47,10 @@ struct LuaContextBridge
 	AudioEngine *audio = nullptr;
 	ParticleSystem *particles = nullptr;
 	Time *time = nullptr;
+	TweenSystem *tweens = nullptr;
+	VideoSystem *videos = nullptr;
 	std::string pendingSceneLoad;
+	std::vector<int> ownedLuaRefs;
 };
 
 LuaContextBridge *getBridge(lua_State *L)
@@ -798,6 +803,688 @@ void registerModuleTable(lua_State *L, const char *name, const luaL_Reg *funcs)
 	lua_setfield(L, -2, name);
 }
 
+// ---- verya.tween ----
+TweenLoopMode loopModeFromString(const char *s)
+{
+	if (!s)
+		return TweenLoopMode::NONE;
+	if (std::strcmp(s, "infinite") == 0)
+		return TweenLoopMode::INFINITE;
+	if (std::strcmp(s, "pingpong") == 0 || std::strcmp(s, "ping_pong") == 0)
+		return TweenLoopMode::PING_PONG;
+	if (std::strcmp(s, "count") == 0)
+		return TweenLoopMode::COUNT;
+	return TweenLoopMode::NONE;
+}
+
+void trackLuaCallbackRef(LuaContextBridge *b, int ref)
+{
+	if (b && ref != LUA_NOREF)
+		b->ownedLuaRefs.push_back(ref);
+}
+
+void invokeLuaCallbackRef(lua_State *L, int ref, int numArgs = 0)
+{
+	if (!L || ref == LUA_NOREF)
+	{
+		if (L && numArgs > 0)
+			lua_pop(L, numArgs);
+		return;
+	}
+	lua_rawgeti(L, LUA_REGISTRYINDEX, ref);
+	if (!lua_isfunction(L, -1))
+	{
+		lua_pop(L, 1 + numArgs);
+		return;
+	}
+	if (numArgs > 0)
+		lua_insert(L, lua_gettop(L) - numArgs);
+	if (lua_pcall(L, numArgs, 0, 0) != LUA_OK)
+	{
+		const char *err = lua_tostring(L, -1);
+		VERYA_LOG_ERROR("LuaTween", err ? err : "Tween Lua callback error");
+		lua_pop(L, 1);
+	}
+}
+
+void applyTweenOptionsTable(lua_State *L, int optIdx, LuaContextBridge *b, TweenSpec &spec)
+{
+	if (optIdx <= 0 || !lua_istable(L, optIdx))
+		return;
+
+	lua_getfield(L, optIdx, "delay");
+	if (lua_isnumber(L, -1))
+		spec.delay = static_cast<float>(lua_tonumber(L, -1));
+	lua_pop(L, 1);
+
+	lua_getfield(L, optIdx, "ease");
+	if (lua_isstring(L, -1))
+		spec.ease = easeFromName(lua_tostring(L, -1));
+	lua_pop(L, 1);
+
+	lua_getfield(L, optIdx, "loop");
+	if (lua_isboolean(L, -1))
+		spec.loopMode = lua_toboolean(L, -1) ? TweenLoopMode::INFINITE : TweenLoopMode::NONE;
+	else if (lua_isnumber(L, -1))
+	{
+		spec.loopMode = TweenLoopMode::COUNT;
+		spec.loopCount = static_cast<int32>(lua_tointeger(L, -1));
+	}
+	else if (lua_isstring(L, -1))
+	{
+		spec.loopMode = loopModeFromString(lua_tostring(L, -1));
+	}
+	lua_pop(L, 1);
+
+	lua_getfield(L, optIdx, "loopCount");
+	if (lua_isnumber(L, -1))
+		spec.loopCount = static_cast<int32>(lua_tointeger(L, -1));
+	lua_pop(L, 1);
+
+	lua_getfield(L, optIdx, "onComplete");
+	if (lua_isfunction(L, -1))
+	{
+		const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+		trackLuaCallbackRef(b, ref);
+		spec.onComplete = [L, ref]() { invokeLuaCallbackRef(L, ref, 0); };
+	}
+	else
+	{
+		lua_pop(L, 1);
+	}
+
+	lua_getfield(L, optIdx, "onStart");
+	if (lua_isfunction(L, -1))
+	{
+		const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+		trackLuaCallbackRef(b, ref);
+		spec.onStart = [L, ref]() { invokeLuaCallbackRef(L, ref, 0); };
+	}
+	else
+	{
+		lua_pop(L, 1);
+	}
+
+	lua_getfield(L, optIdx, "onUpdate");
+	if (lua_isfunction(L, -1))
+	{
+		const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+		trackLuaCallbackRef(b, ref);
+		spec.onUpdate = [L, ref](float progress, const Vec4 &cur) {
+			lua_pushnumber(L, progress);
+			lua_pushnumber(L, cur.x);
+			invokeLuaCallbackRef(L, ref, 2);
+		};
+	}
+	else
+	{
+		lua_pop(L, 1);
+	}
+}
+
+int startPropertyTweenLua(lua_State *L, TweenProperty prop, int valueComponents)
+{
+	auto *b = getBridge(L);
+	if (!b || !b->tweens)
+		return 0;
+
+	TweenSpec spec;
+	spec.target = entityFromArg(L, 1);
+	spec.property = prop;
+	spec.captureStartOnBegin = true;
+	int argIdx = 2;
+	if (valueComponents == 2)
+	{
+		spec.toValue.x = static_cast<float>(luaL_checknumber(L, argIdx++));
+		spec.toValue.y = static_cast<float>(luaL_checknumber(L, argIdx++));
+	}
+	else if (valueComponents == 4)
+	{
+		spec.toValue.x = static_cast<float>(luaL_checknumber(L, argIdx++));
+		spec.toValue.y = static_cast<float>(luaL_checknumber(L, argIdx++));
+		spec.toValue.z = static_cast<float>(luaL_checknumber(L, argIdx++));
+		spec.toValue.w = static_cast<float>(luaL_optnumber(L, argIdx++, 1.0));
+	}
+	else
+	{
+		spec.toValue.x = static_cast<float>(luaL_checknumber(L, argIdx++));
+	}
+	spec.duration = static_cast<float>(luaL_checknumber(L, argIdx++));
+	if (lua_gettop(L) >= argIdx && lua_isstring(L, argIdx))
+	{
+		spec.ease = easeFromName(lua_tostring(L, argIdx++));
+	}
+	if (lua_gettop(L) >= argIdx && lua_istable(L, argIdx))
+	{
+		applyTweenOptionsTable(L, argIdx, b, spec);
+	}
+
+	const TweenHandle h = b->tweens->start(spec, true);
+	lua_pushinteger(L, static_cast<lua_Integer>(h));
+	return 1;
+}
+
+int l_tweenPosition(lua_State *L)
+{
+	return startPropertyTweenLua(L, TweenProperty::POSITION_XY, 2);
+}
+int l_tweenRotation(lua_State *L)
+{
+	return startPropertyTweenLua(L, TweenProperty::ROTATION_DEG, 1);
+}
+int l_tweenScale(lua_State *L)
+{
+	return startPropertyTweenLua(L, TweenProperty::SCALE_XY, 2);
+}
+int l_tweenFade(lua_State *L)
+{
+	return startPropertyTweenLua(L, TweenProperty::SPRITE_ALPHA, 1);
+}
+int l_tweenColor(lua_State *L)
+{
+	return startPropertyTweenLua(L, TweenProperty::SPRITE_COLOR, 4);
+}
+int l_tweenIntensity(lua_State *L)
+{
+	return startPropertyTweenLua(L, TweenProperty::LIGHT_INTENSITY, 1);
+}
+
+int l_tweenValue(lua_State *L)
+{
+	auto *b = getBridge(L);
+	if (!b || !b->tweens)
+		return 0;
+	const float fromVal = static_cast<float>(luaL_checknumber(L, 1));
+	const float toVal = static_cast<float>(luaL_checknumber(L, 2));
+	const float dur = static_cast<float>(luaL_checknumber(L, 3));
+	const char *easeName = lua_isstring(L, 4) ? lua_tostring(L, 4) : "QuadOut";
+	luaL_checktype(L, 5, LUA_TFUNCTION);
+	lua_pushvalue(L, 5);
+	const int cbRef = luaL_ref(L, LUA_REGISTRYINDEX);
+	trackLuaCallbackRef(b, cbRef);
+
+	TweenSpec spec;
+	spec.property = TweenProperty::CUSTOM_FLOAT;
+	spec.fromValue = Vec4(fromVal, 0.0f, 0.0f, 0.0f);
+	spec.toValue = Vec4(toVal, 0.0f, 0.0f, 0.0f);
+	spec.duration = dur;
+	spec.ease = easeFromName(easeName);
+	spec.onUpdate = [L, cbRef](float, const Vec4 &cur) {
+		lua_pushnumber(L, cur.x);
+		invokeLuaCallbackRef(L, cbRef, 1);
+	};
+	if (lua_gettop(L) >= 6 && lua_istable(L, 6))
+		applyTweenOptionsTable(L, 6, b, spec);
+	const TweenHandle h = b->tweens->start(spec, true);
+	lua_pushinteger(L, static_cast<lua_Integer>(h));
+	return 1;
+}
+
+int l_tweenPause(lua_State *L)
+{
+	if (auto *b = getBridge(L); b && b->tweens)
+		b->tweens->pause(static_cast<TweenHandle>(luaL_checkinteger(L, 1)));
+	return 0;
+}
+int l_tweenResume(lua_State *L)
+{
+	if (auto *b = getBridge(L); b && b->tweens)
+		b->tweens->play(static_cast<TweenHandle>(luaL_checkinteger(L, 1)));
+	return 0;
+}
+int l_tweenStop(lua_State *L)
+{
+	if (auto *b = getBridge(L); b && b->tweens)
+		b->tweens->stop(static_cast<TweenHandle>(luaL_checkinteger(L, 1)));
+	return 0;
+}
+int l_tweenSeek(lua_State *L)
+{
+	if (auto *b = getBridge(L); b && b->tweens)
+		b->tweens->seek(static_cast<TweenHandle>(luaL_checkinteger(L, 1)), static_cast<float>(luaL_checknumber(L, 2)));
+	return 0;
+}
+int l_tweenCancel(lua_State *L)
+{
+	if (auto *b = getBridge(L); b && b->tweens)
+		b->tweens->cancel(static_cast<TweenHandle>(luaL_checkinteger(L, 1)));
+	return 0;
+}
+int l_tweenCancelEntity(lua_State *L)
+{
+	if (auto *b = getBridge(L); b && b->tweens)
+		b->tweens->cancelEntity(entityFromArg(L, 1));
+	return 0;
+}
+int l_tweenClear(lua_State *L)
+{
+	if (auto *b = getBridge(L); b && b->tweens)
+		b->tweens->clear();
+	return 0;
+}
+
+struct LuaTweenSeqBuilder
+{
+	TweenSequenceSpec seq;
+	LuaContextBridge *bridge = nullptr;
+};
+
+int l_seqGc(lua_State *L)
+{
+	auto *ud = static_cast<LuaTweenSeqBuilder **>(lua_touserdata(L, 1));
+	if (ud && *ud)
+	{
+		delete *ud;
+		*ud = nullptr;
+	}
+	return 0;
+}
+
+LuaTweenSeqBuilder *checkSeqBuilder(lua_State *L)
+{
+	auto **ud = static_cast<LuaTweenSeqBuilder **>(luaL_checkudata(L, 1, "VeryaTweenSequence"));
+	return (ud && *ud) ? *ud : nullptr;
+}
+
+int l_seqMoveTo(lua_State *L)
+{
+	if (auto *sb = checkSeqBuilder(L))
+	{
+		TweenSequenceStep st;
+		st.kind = TweenStepKind::PROPERTY;
+		st.spec.target = entityFromArg(L, 2);
+		st.spec.property = TweenProperty::POSITION_XY;
+		st.spec.captureStartOnBegin = true;
+		st.spec.toValue = Vec4(static_cast<float>(luaL_checknumber(L, 3)), static_cast<float>(luaL_checknumber(L, 4)), 0.0f, 0.0f);
+		st.spec.duration = static_cast<float>(luaL_checknumber(L, 5));
+		if (lua_isstring(L, 6))
+			st.spec.ease = easeFromName(lua_tostring(L, 6));
+		sb->seq.steps.push_back(std::move(st));
+	}
+	lua_pushvalue(L, 1);
+	return 1;
+}
+
+int l_seqRotateTo(lua_State *L)
+{
+	if (auto *sb = checkSeqBuilder(L))
+	{
+		TweenSequenceStep st;
+		st.kind = TweenStepKind::PROPERTY;
+		st.spec.target = entityFromArg(L, 2);
+		st.spec.property = TweenProperty::ROTATION_DEG;
+		st.spec.captureStartOnBegin = true;
+		st.spec.toValue.x = static_cast<float>(luaL_checknumber(L, 3));
+		st.spec.duration = static_cast<float>(luaL_checknumber(L, 4));
+		if (lua_isstring(L, 5))
+			st.spec.ease = easeFromName(lua_tostring(L, 5));
+		sb->seq.steps.push_back(std::move(st));
+	}
+	lua_pushvalue(L, 1);
+	return 1;
+}
+
+int l_seqScaleTo(lua_State *L)
+{
+	if (auto *sb = checkSeqBuilder(L))
+	{
+		TweenSequenceStep st;
+		st.kind = TweenStepKind::PROPERTY;
+		st.spec.target = entityFromArg(L, 2);
+		st.spec.property = TweenProperty::SCALE_XY;
+		st.spec.captureStartOnBegin = true;
+		st.spec.toValue = Vec4(static_cast<float>(luaL_checknumber(L, 3)), static_cast<float>(luaL_checknumber(L, 4)), 0.0f, 0.0f);
+		st.spec.duration = static_cast<float>(luaL_checknumber(L, 5));
+		if (lua_isstring(L, 6))
+			st.spec.ease = easeFromName(lua_tostring(L, 6));
+		sb->seq.steps.push_back(std::move(st));
+	}
+	lua_pushvalue(L, 1);
+	return 1;
+}
+
+int l_seqFadeTo(lua_State *L)
+{
+	if (auto *sb = checkSeqBuilder(L))
+	{
+		TweenSequenceStep st;
+		st.kind = TweenStepKind::PROPERTY;
+		st.spec.target = entityFromArg(L, 2);
+		st.spec.property = TweenProperty::SPRITE_ALPHA;
+		st.spec.captureStartOnBegin = true;
+		st.spec.toValue.x = static_cast<float>(luaL_checknumber(L, 3));
+		st.spec.duration = static_cast<float>(luaL_checknumber(L, 4));
+		if (lua_isstring(L, 5))
+			st.spec.ease = easeFromName(lua_tostring(L, 5));
+		sb->seq.steps.push_back(std::move(st));
+	}
+	lua_pushvalue(L, 1);
+	return 1;
+}
+
+int l_seqFadeOut(lua_State *L)
+{
+	if (auto *sb = checkSeqBuilder(L))
+	{
+		TweenSequenceStep st;
+		st.kind = TweenStepKind::PROPERTY;
+		st.spec.target = entityFromArg(L, 2);
+		st.spec.property = TweenProperty::SPRITE_ALPHA;
+		st.spec.captureStartOnBegin = true;
+		st.spec.toValue.x = 0.0f;
+		st.spec.duration = static_cast<float>(luaL_checknumber(L, 3));
+		if (lua_isstring(L, 4))
+			st.spec.ease = easeFromName(lua_tostring(L, 4));
+		sb->seq.steps.push_back(std::move(st));
+	}
+	lua_pushvalue(L, 1);
+	return 1;
+}
+
+int l_seqFadeIn(lua_State *L)
+{
+	if (auto *sb = checkSeqBuilder(L))
+	{
+		TweenSequenceStep st;
+		st.kind = TweenStepKind::PROPERTY;
+		st.spec.target = entityFromArg(L, 2);
+		st.spec.property = TweenProperty::SPRITE_ALPHA;
+		st.spec.captureStartOnBegin = true;
+		st.spec.toValue.x = 1.0f;
+		st.spec.duration = static_cast<float>(luaL_checknumber(L, 3));
+		if (lua_isstring(L, 4))
+			st.spec.ease = easeFromName(lua_tostring(L, 4));
+		sb->seq.steps.push_back(std::move(st));
+	}
+	lua_pushvalue(L, 1);
+	return 1;
+}
+
+int l_seqDelay(lua_State *L)
+{
+	if (auto *sb = checkSeqBuilder(L))
+	{
+		TweenSequenceStep st;
+		st.kind = TweenStepKind::DELAY;
+		st.spec.duration = static_cast<float>(luaL_checknumber(L, 2));
+		sb->seq.steps.push_back(std::move(st));
+	}
+	lua_pushvalue(L, 1);
+	return 1;
+}
+
+int l_seqCall(lua_State *L)
+{
+	if (auto *sb = checkSeqBuilder(L))
+	{
+		luaL_checktype(L, 2, LUA_TFUNCTION);
+		lua_pushvalue(L, 2);
+		const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+		trackLuaCallbackRef(sb->bridge, ref);
+		TweenSequenceStep st;
+		st.kind = TweenStepKind::CALLBACK;
+		st.spec.onComplete = [L, ref]() { invokeLuaCallbackRef(L, ref, 0); };
+		sb->seq.steps.push_back(std::move(st));
+	}
+	lua_pushvalue(L, 1);
+	return 1;
+}
+
+int l_seqLoop(lua_State *L)
+{
+	if (auto *sb = checkSeqBuilder(L))
+	{
+		if (lua_isboolean(L, 2))
+			sb->seq.loopMode = lua_toboolean(L, 2) ? TweenLoopMode::INFINITE : TweenLoopMode::NONE;
+		else if (lua_isnumber(L, 2))
+		{
+			sb->seq.loopMode = TweenLoopMode::COUNT;
+			sb->seq.loopCount = static_cast<int32>(lua_tointeger(L, 2));
+		}
+		else if (lua_isstring(L, 2))
+		{
+			sb->seq.loopMode = loopModeFromString(lua_tostring(L, 2));
+		}
+	}
+	lua_pushvalue(L, 1);
+	return 1;
+}
+
+int l_seqOnComplete(lua_State *L)
+{
+	if (auto *sb = checkSeqBuilder(L))
+	{
+		luaL_checktype(L, 2, LUA_TFUNCTION);
+		lua_pushvalue(L, 2);
+		const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+		trackLuaCallbackRef(sb->bridge, ref);
+		sb->seq.onComplete = [L, ref]() { invokeLuaCallbackRef(L, ref, 0); };
+	}
+	lua_pushvalue(L, 1);
+	return 1;
+}
+
+int l_seqJoinParallel(lua_State *L)
+{
+	auto *sb = checkSeqBuilder(L);
+	auto **otherUd = static_cast<LuaTweenSeqBuilder **>(luaL_checkudata(L, 2, "VeryaTweenSequence"));
+	if (sb && otherUd && *otherUd)
+	{
+		TweenSequenceStep grp;
+		grp.kind = TweenStepKind::PARALLEL_GROUP;
+		grp.parallelSteps = (*otherUd)->seq.steps;
+		sb->seq.steps.push_back(std::move(grp));
+	}
+	lua_pushvalue(L, 1);
+	return 1;
+}
+
+int l_seqPlay(lua_State *L)
+{
+	auto *sb = checkSeqBuilder(L);
+	if (!sb || !sb->bridge || !sb->bridge->tweens)
+	{
+		lua_pushinteger(L, 0);
+		return 1;
+	}
+	const TweenHandle h = sb->bridge->tweens->startSequence(sb->seq, true);
+	lua_pushinteger(L, static_cast<lua_Integer>(h));
+	return 1;
+}
+
+int l_tweenSequence(lua_State *L)
+{
+	auto *b = getBridge(L);
+	auto **ud = static_cast<LuaTweenSeqBuilder **>(lua_newuserdata(L, sizeof(LuaTweenSeqBuilder *)));
+	*ud = new LuaTweenSeqBuilder();
+	(*ud)->bridge = b;
+	if (luaL_newmetatable(L, "VeryaTweenSequence"))
+	{
+		lua_pushcfunction(L, l_seqGc);
+		lua_setfield(L, -2, "__gc");
+		lua_newtable(L);
+		static const luaL_Reg seqMethods[] = {
+			{ "moveTo",     l_seqMoveTo       },
+			{ "rotateTo",   l_seqRotateTo     },
+			{ "scaleTo",    l_seqScaleTo      },
+			{ "fadeTo",     l_seqFadeTo       },
+			{ "fadeOut",    l_seqFadeOut      },
+			{ "fadeIn",     l_seqFadeIn       },
+			{ "delay",      l_seqDelay        },
+			{ "call",       l_seqCall         },
+			{ "parallel",   l_seqJoinParallel },
+			{ "loop",       l_seqLoop         },
+			{ "onComplete", l_seqOnComplete   },
+			{ "play",       l_seqPlay         },
+			{ nullptr,      nullptr           }
+		};
+		luaL_setfuncs(L, seqMethods, 0);
+		lua_setfield(L, -2, "__index");
+	}
+	lua_setmetatable(L, -2);
+	return 1;
+}
+
+// ---- verya.video ----
+int l_videoPlay(lua_State *L)
+{
+	auto *b = getBridge(L);
+	if (!b || !b->videos || !b->vfs)
+	{
+		lua_pushinteger(L, 0);
+		return 1;
+	}
+	const char *vpath = luaL_checkstring(L, 1);
+	const bool loop = lua_toboolean(L, 2) != 0;
+	const float vol = static_cast<float>(luaL_optnumber(L, 3, 1.0));
+	const VideoHandle h = b->videos->playScriptVideo(*b->vfs, b->audio, vpath, loop, vol);
+	lua_pushinteger(L, static_cast<lua_Integer>(h));
+	return 1;
+}
+
+int l_videoPause(lua_State *L)
+{
+	auto *b = getBridge(L);
+	if (b && b->videos)
+	{
+		if (auto *p = b->videos->findScriptVideo(static_cast<VideoHandle>(luaL_checkinteger(L, 1))))
+			p->pause();
+	}
+	return 0;
+}
+
+int l_videoResume(lua_State *L)
+{
+	auto *b = getBridge(L);
+	if (b && b->videos)
+	{
+		if (auto *p = b->videos->findScriptVideo(static_cast<VideoHandle>(luaL_checkinteger(L, 1))))
+			p->play();
+	}
+	return 0;
+}
+
+int l_videoStop(lua_State *L)
+{
+	auto *b = getBridge(L);
+	if (b && b->videos)
+		b->videos->stopScriptVideo(static_cast<VideoHandle>(luaL_checkinteger(L, 1)));
+	return 0;
+}
+
+int l_videoSeek(lua_State *L)
+{
+	auto *b = getBridge(L);
+	bool ok = false;
+	if (b && b->videos)
+	{
+		if (auto *p = b->videos->findScriptVideo(static_cast<VideoHandle>(luaL_checkinteger(L, 1))))
+			ok = p->seek(luaL_checknumber(L, 2));
+	}
+	lua_pushboolean(L, ok ? 1 : 0);
+	return 1;
+}
+
+int l_videoSetVolume(lua_State *L)
+{
+	auto *b = getBridge(L);
+	if (b && b->videos)
+	{
+		if (auto *p = b->videos->findScriptVideo(static_cast<VideoHandle>(luaL_checkinteger(L, 1))))
+			p->setVolume(static_cast<float>(luaL_checknumber(L, 2)));
+	}
+	return 0;
+}
+
+int l_videoSetMuted(lua_State *L)
+{
+	auto *b = getBridge(L);
+	if (b && b->videos)
+	{
+		if (auto *p = b->videos->findScriptVideo(static_cast<VideoHandle>(luaL_checkinteger(L, 1))))
+			p->setMuted(lua_toboolean(L, 2) != 0);
+	}
+	return 0;
+}
+
+int l_videoSetLoop(lua_State *L)
+{
+	auto *b = getBridge(L);
+	if (b && b->videos)
+	{
+		if (auto *p = b->videos->findScriptVideo(static_cast<VideoHandle>(luaL_checkinteger(L, 1))))
+			p->setLoop(lua_toboolean(L, 2) != 0);
+	}
+	return 0;
+}
+
+int l_videoSetPlaybackRate(lua_State *L)
+{
+	auto *b = getBridge(L);
+	if (b && b->videos)
+	{
+		if (auto *p = b->videos->findScriptVideo(static_cast<VideoHandle>(luaL_checkinteger(L, 1))))
+			p->setPlaybackRate(static_cast<float>(luaL_checknumber(L, 2)));
+	}
+	return 0;
+}
+
+int l_videoGetDuration(lua_State *L)
+{
+	auto *b = getBridge(L);
+	double d = 0.0;
+	if (b && b->videos)
+	{
+		if (auto *p = b->videos->findScriptVideo(static_cast<VideoHandle>(luaL_checkinteger(L, 1))))
+			d = p->duration();
+	}
+	lua_pushnumber(L, d);
+	return 1;
+}
+
+int l_videoGetTime(lua_State *L)
+{
+	auto *b = getBridge(L);
+	double t = 0.0;
+	if (b && b->videos)
+	{
+		if (auto *p = b->videos->findScriptVideo(static_cast<VideoHandle>(luaL_checkinteger(L, 1))))
+			t = p->currentTime();
+	}
+	lua_pushnumber(L, t);
+	return 1;
+}
+
+int l_videoIsPlaying(lua_State *L)
+{
+	auto *b = getBridge(L);
+	bool playing = false;
+	if (b && b->videos)
+	{
+		if (auto *p = b->videos->findScriptVideo(static_cast<VideoHandle>(luaL_checkinteger(L, 1))))
+			playing = p->isPlaying();
+	}
+	lua_pushboolean(L, playing ? 1 : 0);
+	return 1;
+}
+
+int l_videoOnComplete(lua_State *L)
+{
+	auto *b = getBridge(L);
+	if (b && b->videos)
+	{
+		if (auto *p = b->videos->findScriptVideo(static_cast<VideoHandle>(luaL_checkinteger(L, 1))))
+		{
+			luaL_checktype(L, 2, LUA_TFUNCTION);
+			lua_pushvalue(L, 2);
+			const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+			trackLuaCallbackRef(b, ref);
+			p->setOnComplete([L, ref]() { invokeLuaCallbackRef(L, ref, 0); });
+		}
+	}
+	return 0;
+}
+
 }
 
 struct LuaEngine::Impl
@@ -1025,6 +1712,40 @@ bool LuaEngine::initialize()
 		{ "load",        l_sceneLoad        },
 		{ nullptr,       nullptr            }
 	};
+	static const luaL_Reg tweenFuncs[] = {
+		{ "position",     l_tweenPosition     },
+		{ "rotation",     l_tweenRotation     },
+		{ "scale",        l_tweenScale        },
+		{ "fade",         l_tweenFade         },
+		{ "color",        l_tweenColor        },
+		{ "intensity",    l_tweenIntensity    },
+		{ "value",        l_tweenValue        },
+		{ "sequence",     l_tweenSequence     },
+		{ "pause",        l_tweenPause        },
+		{ "resume",       l_tweenResume       },
+		{ "stop",         l_tweenStop         },
+		{ "seek",         l_tweenSeek         },
+		{ "cancel",       l_tweenCancel       },
+		{ "cancelEntity", l_tweenCancelEntity },
+		{ "clear",        l_tweenClear        },
+		{ nullptr,        nullptr             }
+	};
+	static const luaL_Reg videoFuncs[] = {
+		{ "play",            l_videoPlay            },
+		{ "pause",           l_videoPause           },
+		{ "resume",          l_videoResume          },
+		{ "stop",            l_videoStop            },
+		{ "seek",            l_videoSeek            },
+		{ "setVolume",       l_videoSetVolume       },
+		{ "setMuted",        l_videoSetMuted        },
+		{ "setLoop",         l_videoSetLoop         },
+		{ "setPlaybackRate", l_videoSetPlaybackRate },
+		{ "getDuration",     l_videoGetDuration     },
+		{ "getTime",         l_videoGetTime         },
+		{ "isPlaying",       l_videoIsPlaying       },
+		{ "onComplete",      l_videoOnComplete      },
+		{ nullptr,           nullptr                }
+	};
 
 	registerModuleTable(impl_->L, "log", logFuncs);
 	registerModuleTable(impl_->L, "time", timeFuncs);
@@ -1043,6 +1764,8 @@ bool LuaEngine::initialize()
 	registerModuleTable(impl_->L, "input", inpFuncs);
 	registerModuleTable(impl_->L, "postfx", ppFuncs);
 	registerModuleTable(impl_->L, "scene", scnFuncs);
+	registerModuleTable(impl_->L, "tween", tweenFuncs);
+	registerModuleTable(impl_->L, "video", videoFuncs);
 
 	lua_setglobal(impl_->L, "verya");
 	return true;
@@ -1065,6 +1788,9 @@ void LuaEngine::shutdown()
 				luaL_unref(impl_->L, LUA_REGISTRYINDEX, kv.second.envRef);
 		}
 		impl_->instances.clear();
+		for (int ref : impl_->bridge.ownedLuaRefs)
+			luaL_unref(impl_->L, LUA_REGISTRYINDEX, ref);
+		impl_->bridge.ownedLuaRefs.clear();
 		lua_close(impl_->L);
 		impl_->L = nullptr;
 	}
@@ -1078,7 +1804,9 @@ void LuaEngine::bindSubsystems(
     PhysicsWorld2D *physics,
     AudioEngine *audio,
     ParticleSystem *particles,
-    Time *time)
+    Time *time,
+    TweenSystem *tweens,
+    VideoSystem *videos)
 {
 	impl_->bridge.scene = scene;
 	impl_->bridge.vfs = vfs;
@@ -1088,6 +1816,8 @@ void LuaEngine::bindSubsystems(
 	impl_->bridge.audio = audio;
 	impl_->bridge.particles = particles;
 	impl_->bridge.time = time;
+	impl_->bridge.tweens = tweens;
+	impl_->bridge.videos = videos;
 }
 
 bool LuaEngine::executeString(const std::string &code, const std::string &chunkName)

@@ -841,6 +841,266 @@ class PasteEntityCmd final : public IEditorCommand
 	Entity created_ = INVALID_ENTITY;
 };
 
+struct SnapshotFileEntry
+{
+	std::string relativePath;
+	bool isDirectory = false;
+	std::vector<uint8> bytes;
+};
+
+class CreateFolderCmd final : public IEditorCommand
+{
+  public:
+	CreateFolderCmd(EditorSession &session, std::string vpath)
+	    : session_(session), vpath_(std::move(vpath))
+	{
+	}
+
+	bool execute() override
+	{
+		if (session_.vfs().directoryExists(vpath_) || session_.vfs().exists(vpath_))
+			return false;
+		if (!session_.vfs().createDirectory(vpath_))
+			return false;
+		session_.scanAssets();
+		return true;
+	}
+
+	bool undo() override
+	{
+		const bool ok = session_.vfs().removePath(vpath_, false);
+		session_.scanAssets();
+		return ok;
+	}
+
+	std::string description() const override { return "CreateFolder(" + vpath_ + ")"; }
+
+  private:
+	EditorSession &session_;
+	std::string vpath_;
+};
+
+class CreateFileCmd final : public IEditorCommand
+{
+  public:
+	CreateFileCmd(EditorSession &session, std::string vpath, std::vector<uint8> content)
+	    : session_(session), vpath_(std::move(vpath)), content_(std::move(content))
+	{
+	}
+
+	bool execute() override
+	{
+		if (session_.vfs().exists(vpath_) || session_.vfs().directoryExists(vpath_))
+			return false;
+		if (!session_.vfs().writeBytes(vpath_, content_))
+			return false;
+		if (!metaSnapshot_.empty())
+			session_.vfs().writeString(vpath_ + ".meta", metaSnapshot_);
+		session_.scanAssets();
+		session_.vfs().readString(vpath_ + ".meta", metaSnapshot_);
+		return true;
+	}
+
+	bool undo() override
+	{
+		session_.vfs().readString(vpath_ + ".meta", metaSnapshot_);
+		session_.vfs().removePath(vpath_ + ".meta", false);
+		const bool ok = session_.vfs().removePath(vpath_, false);
+		session_.scanAssets();
+		return ok;
+	}
+
+	std::string description() const override { return "CreateFile(" + vpath_ + ")"; }
+
+  private:
+	EditorSession &session_;
+	std::string vpath_;
+	std::vector<uint8> content_;
+	std::string metaSnapshot_;
+};
+
+class DeletePathCmd final : public IEditorCommand
+{
+  public:
+	DeletePathCmd(EditorSession &session, std::string vpath)
+	    : session_(session), vpath_(std::move(vpath))
+	{
+		captureTarget();
+	}
+
+	bool isValidCapture() const { return !snapshots_.empty(); }
+
+	bool execute() override
+	{
+		bool ok = true;
+		if (!isDir_)
+		{
+			session_.vfs().removePath(vpath_ + ".meta", false);
+			ok = session_.vfs().removePath(vpath_, true);
+		}
+		else
+		{
+			ok = session_.vfs().removePath(vpath_, true);
+		}
+		session_.scanAssets();
+		return ok;
+	}
+
+	bool undo() override
+	{
+		bool ok = true;
+		for (const SnapshotFileEntry &e : snapshots_)
+		{
+			if (e.isDirectory)
+				ok = session_.vfs().createDirectory(e.relativePath) && ok;
+		}
+		for (const SnapshotFileEntry &e : snapshots_)
+		{
+			if (!e.isDirectory)
+				ok = session_.vfs().writeBytes(e.relativePath, e.bytes) && ok;
+		}
+		session_.scanAssets();
+		return ok;
+	}
+
+	std::string description() const override { return "DeletePath(" + vpath_ + ")"; }
+
+  private:
+	void captureRecursiveDir(const std::string &dirRel)
+	{
+		snapshots_.push_back({ dirRel, true, {} });
+		for (const VfsDirEntry &entry : session_.vfs().listDirectory(dirRel, true))
+		{
+			if (entry.isDirectory)
+			{
+				captureRecursiveDir(entry.virtualPath);
+			}
+			else
+			{
+				std::vector<uint8> bytes;
+				session_.vfs().readBytes(entry.virtualPath, bytes);
+				snapshots_.push_back({ entry.virtualPath, false, std::move(bytes) });
+			}
+		}
+	}
+
+	void captureTarget()
+	{
+		if (session_.vfs().directoryExists(vpath_))
+		{
+			isDir_ = true;
+			captureRecursiveDir(vpath_);
+		}
+		else if (session_.vfs().exists(vpath_))
+		{
+			isDir_ = false;
+			std::vector<uint8> bytes;
+			if (session_.vfs().readBytes(vpath_, bytes))
+				snapshots_.push_back({ vpath_, false, std::move(bytes) });
+			std::vector<uint8> metaBytes;
+			if (session_.vfs().readBytes(vpath_ + ".meta", metaBytes))
+				snapshots_.push_back({ vpath_ + ".meta", false, std::move(metaBytes) });
+		}
+	}
+
+	EditorSession &session_;
+	std::string vpath_;
+	bool isDir_ = false;
+	std::vector<SnapshotFileEntry> snapshots_;
+};
+
+class MovePathCmd final : public IEditorCommand
+{
+  public:
+	MovePathCmd(EditorSession &session, std::string srcRel, std::string dstRel)
+	    : session_(session), srcRel_(std::move(srcRel)), dstRel_(std::move(dstRel))
+	{
+	}
+
+	bool execute() override
+	{
+		return doMove(srcRel_, dstRel_);
+	}
+
+	bool undo() override
+	{
+		return doMove(dstRel_, srcRel_);
+	}
+
+	std::string description() const override { return "MovePath(" + srcRel_ + "->" + dstRel_ + ")"; }
+
+  private:
+	bool doMove(const std::string &fromRel, const std::string &toRel)
+	{
+		const bool isDir = session_.vfs().directoryExists(fromRel);
+		if (!session_.vfs().movePath(fromRel, toRel))
+			return false;
+		if (!isDir && session_.vfs().exists(fromRel + ".meta"))
+			session_.vfs().movePath(fromRel + ".meta", toRel + ".meta");
+
+		if (session_.currentScenePath() == fromRel)
+		{
+			session_.updateCurrentScenePathInternal(toRel);
+		}
+		else if (isDir && session_.currentScenePath().rfind(fromRel + "/", 0) == 0)
+		{
+			const std::string updated = toRel + session_.currentScenePath().substr(fromRel.size());
+			session_.updateCurrentScenePathInternal(updated);
+		}
+		updateProjectStartScene(session_.projectDir(), fromRel, toRel);
+		session_.scanAssets();
+		return true;
+	}
+
+	EditorSession &session_;
+	std::string srcRel_;
+	std::string dstRel_;
+};
+
+class CopyPathCmd final : public IEditorCommand
+{
+  public:
+	CopyPathCmd(EditorSession &session, std::string srcRel, std::string dstRel)
+	    : session_(session), srcRel_(std::move(srcRel)), dstRel_(std::move(dstRel))
+	{
+	}
+
+	bool execute() override
+	{
+		const bool isDir = session_.vfs().directoryExists(srcRel_);
+		if (!session_.vfs().copyPath(srcRel_, dstRel_))
+			return false;
+		if (isDir)
+		{
+			// Remove copied .meta sidecars so scanAssets() generates fresh UUIDs for duplicates
+			for (const std::string &f : session_.vfs().listFiles(dstRel_ + "/"))
+			{
+				if (f.size() > 5 && f.compare(f.size() - 5, 5, ".meta") == 0)
+					session_.vfs().removePath(f, false);
+			}
+		}
+		session_.scanAssets();
+		return true;
+	}
+
+	bool undo() override
+	{
+		const bool isDir = session_.vfs().directoryExists(dstRel_);
+		if (!isDir)
+			session_.vfs().removePath(dstRel_ + ".meta", false);
+		const bool ok = session_.vfs().removePath(dstRel_, true);
+		session_.scanAssets();
+		return ok;
+	}
+
+	std::string description() const override { return "CopyPath(" + srcRel_ + "->" + dstRel_ + ")"; }
+
+  private:
+	EditorSession &session_;
+	std::string srcRel_;
+	std::string dstRel_;
+};
+
 std::string normalizeCompareProjPath(const std::string &p)
 {
 	if (p.empty())
@@ -871,11 +1131,13 @@ EditorSession::EditorSession()
 {
 	audio_.initialize(&vfs_);
 	lua_.initialize();
-	lua_.bindSubsystems(&scene_, &vfs_, &assetDb_, &input_, &physics_, &audio_, &particles_, nullptr);
+	lua_.bindSubsystems(&scene_, &vfs_, &assetDb_, &input_, &physics_, &audio_, &particles_, &clock_, &tweens_, &videos_);
 }
 
 EditorSession::~EditorSession()
 {
+	videos_.clear();
+	tweens_.clear();
 	lua_.shutdown();
 	audio_.shutdown();
 }
@@ -974,6 +1236,8 @@ bool EditorSession::openProject(const std::string &projectDir)
 void EditorSession::closeProject()
 {
 	stop();
+	videos_.clear();
+	tweens_.clear();
 	audio_.stopAll();
 	scene_.clear();
 	commandBus_.clear();
@@ -1045,6 +1309,8 @@ size_t EditorSession::scanAssets()
 void EditorSession::newScene(const std::string &sceneName)
 {
 	stop();
+	videos_.clear();
+	tweens_.clear();
 	scene_.clear();
 	scene_.setName(sceneName);
 	commandBus_.clear();
@@ -1056,6 +1322,8 @@ void EditorSession::newScene(const std::string &sceneName)
 bool EditorSession::loadScene(const std::string &relativeOrFullPath)
 {
 	stop();
+	videos_.clear();
+	tweens_.clear();
 	const std::string fullPath = resolveProjectPath(relativeOrFullPath);
 	if (!SceneSerializer::loadFromFile(scene_, fullPath))
 		return false;
@@ -1220,6 +1488,7 @@ AssetRenameResult EditorSession::renameAsset(const std::string &oldVirtualPath, 
 	}
 
 	std::string targetRel;
+	const bool isDir = vfs_.directoryExists(oldNorm);
 	if (requested.find('/') != std::string::npos || requested.find('\\') != std::string::npos)
 	{
 		targetRel = VFS::normalizePath(requested);
@@ -1233,7 +1502,7 @@ AssetRenameResult EditorSession::renameAsset(const std::string &oldVirtualPath, 
 		}
 		const std::filesystem::path oldFs = Paths::fromUtf8(oldNorm);
 		std::string fileName = requested;
-		if (Paths::fromUtf8(fileName).extension().empty() && !oldFs.extension().empty())
+		if (!isDir && Paths::fromUtf8(fileName).extension().empty() && !oldFs.extension().empty())
 			fileName += Paths::toUtf8(oldFs.extension());
 		const std::string parentStr = Paths::toUtf8(oldFs.parent_path());
 		targetRel = parentStr.empty() ? fileName : VFS::normalizePath(parentStr + "/" + fileName);
@@ -1247,6 +1516,29 @@ AssetRenameResult EditorSession::renameAsset(const std::string &oldVirtualPath, 
 	if (targetRel == oldNorm)
 	{
 		res.errorMessage = "Target name matches source";
+		return res;
+	}
+
+	if (isDir)
+	{
+		if (targetRel.rfind(oldNorm + "/", 0) == 0)
+		{
+			res.errorMessage = "Cannot move folder into itself";
+			return res;
+		}
+		if (vfs_.exists(targetRel) || vfs_.directoryExists(targetRel))
+		{
+			res.errorMessage = "Target already exists: " + targetRel;
+			return res;
+		}
+		if (!commandBus_.execute(std::make_unique<MovePathCmd>(*this, oldNorm, targetRel)))
+		{
+			res.errorMessage = "Failed to rename folder";
+			return res;
+		}
+		res.success = true;
+		res.newVirtualPath = targetRel;
+		VERYA_LOG_INFO("Asset", "Renamed folder: ", oldNorm, " -> ", targetRel);
 		return res;
 	}
 
@@ -1273,6 +1565,235 @@ AssetRenameResult EditorSession::renameAsset(const std::string &oldVirtualPath, 
 	res.success = true;
 	res.newVirtualPath = targetRel;
 	VERYA_LOG_INFO("Asset", "Renamed asset: ", oldNorm, " -> ", targetRel);
+	return res;
+}
+
+FileOpResult EditorSession::createFolder(const std::string &virtualPath)
+{
+	FileOpResult res;
+	if (projectDir_.empty())
+	{
+		res.errorMessage = Localization::instance().get("asset.no_project");
+		return res;
+	}
+	const std::string norm = VFS::normalizePath(virtualPath);
+	if (!isSafeRelativeAssetPath(norm))
+	{
+		res.errorMessage = "Invalid folder virtual path: " + virtualPath;
+		return res;
+	}
+	const std::string fname = Paths::toUtf8(Paths::fromUtf8(norm).filename());
+	if (fname.empty() || hasIllegalFilenameChars(fname))
+	{
+		res.errorMessage = "Illegal folder name: " + fname;
+		return res;
+	}
+	if (vfs_.directoryExists(norm) || vfs_.exists(norm))
+	{
+		res.errorMessage = "Target already exists: " + norm;
+		return res;
+	}
+	if (!commandBus_.execute(std::make_unique<CreateFolderCmd>(*this, norm)))
+	{
+		res.errorMessage = "Failed to create folder: " + norm;
+		return res;
+	}
+	res.success = true;
+	res.resultPath = norm;
+	return res;
+}
+
+FileOpResult EditorSession::createFile(const std::string &virtualPath, const std::string &initialContent)
+{
+	FileOpResult res;
+	if (projectDir_.empty())
+	{
+		res.errorMessage = Localization::instance().get("asset.no_project");
+		return res;
+	}
+	const std::string norm = VFS::normalizePath(virtualPath);
+	if (!isSafeRelativeAssetPath(norm))
+	{
+		res.errorMessage = "Invalid file virtual path: " + virtualPath;
+		return res;
+	}
+	const std::string fname = Paths::toUtf8(Paths::fromUtf8(norm).filename());
+	if (fname.empty() || hasIllegalFilenameChars(fname))
+	{
+		res.errorMessage = "Illegal filename: " + fname;
+		return res;
+	}
+	if (vfs_.exists(norm) || vfs_.directoryExists(norm))
+	{
+		res.errorMessage = "Target already exists: " + norm;
+		return res;
+	}
+	std::string content = initialContent;
+	if (content.empty())
+	{
+		if (norm.ends_with(".lua"))
+			content = "function onStart()\nend\n\nfunction onUpdate(dt)\nend\n";
+		else if (norm.ends_with(".json"))
+			content = "{\n}\n";
+	}
+	std::vector<uint8> bytes(content.begin(), content.end());
+	if (!commandBus_.execute(std::make_unique<CreateFileCmd>(*this, norm, std::move(bytes))))
+	{
+		res.errorMessage = "Failed to create file: " + norm;
+		return res;
+	}
+	res.success = true;
+	res.resultPath = norm;
+	return res;
+}
+
+FileOpResult EditorSession::deletePath(const std::string &virtualPath)
+{
+	FileOpResult res;
+	if (projectDir_.empty())
+	{
+		res.errorMessage = Localization::instance().get("asset.no_project");
+		return res;
+	}
+	const std::string norm = VFS::normalizePath(virtualPath);
+	if (!isSafeRelativeAssetPath(norm))
+	{
+		res.errorMessage = "Invalid path: " + virtualPath;
+		return res;
+	}
+	if (!vfs_.exists(norm) && !vfs_.directoryExists(norm))
+	{
+		res.errorMessage = "Path does not exist: " + norm;
+		return res;
+	}
+	auto cmd = std::make_unique<DeletePathCmd>(*this, norm);
+	if (!cmd->isValidCapture())
+	{
+		res.errorMessage = "Failed to snapshot target for deletion: " + norm;
+		return res;
+	}
+	if (!commandBus_.execute(std::move(cmd)))
+	{
+		res.errorMessage = "Failed to delete: " + norm;
+		return res;
+	}
+	res.success = true;
+	res.resultPath = norm;
+	return res;
+}
+
+FileOpResult EditorSession::movePath(const std::string &srcVirtualPath, const std::string &dstVirtualPath)
+{
+	FileOpResult res;
+	if (projectDir_.empty())
+	{
+		res.errorMessage = Localization::instance().get("asset.no_project");
+		return res;
+	}
+	const std::string srcNorm = VFS::normalizePath(srcVirtualPath);
+	std::string dstNorm = VFS::normalizePath(dstVirtualPath);
+	if (!isSafeRelativeAssetPath(srcNorm) || !VFS::isSafeRelativePath(dstNorm, true))
+	{
+		res.errorMessage = "Invalid source or destination path";
+		return res;
+	}
+	if (!vfs_.exists(srcNorm) && !vfs_.directoryExists(srcNorm))
+	{
+		res.errorMessage = "Source does not exist: " + srcNorm;
+		return res;
+	}
+	if (vfs_.directoryExists(srcNorm) && !dstNorm.empty() && dstNorm.rfind(srcNorm + "/", 0) == 0)
+	{
+		res.errorMessage = "Cannot move folder into itself";
+		return res;
+	}
+	// If dstNorm is Project Root ("") or an existing folder, move inside that folder keeping filename
+	if (dstNorm.empty() || vfs_.directoryExists(dstNorm))
+	{
+		const std::string base = Paths::toUtf8(Paths::fromUtf8(srcNorm).filename());
+		dstNorm = dstNorm.empty() ? base : VFS::normalizePath(dstNorm + "/" + base);
+	}
+	if (!isSafeRelativeAssetPath(dstNorm))
+	{
+		res.errorMessage = "Invalid destination path";
+		return res;
+	}
+	if (srcNorm == dstNorm)
+	{
+		res.errorMessage = "Source and destination paths match";
+		return res;
+	}
+	if (vfs_.exists(dstNorm) || vfs_.directoryExists(dstNorm))
+	{
+		res.errorMessage = "Destination already exists: " + dstNorm;
+		return res;
+	}
+	if (!commandBus_.execute(std::make_unique<MovePathCmd>(*this, srcNorm, dstNorm)))
+	{
+		res.errorMessage = "Failed to move path";
+		return res;
+	}
+	res.success = true;
+	res.resultPath = dstNorm;
+	return res;
+}
+
+FileOpResult EditorSession::copyPath(const std::string &srcVirtualPath, const std::string &dstVirtualPath)
+{
+	FileOpResult res;
+	if (projectDir_.empty())
+	{
+		res.errorMessage = Localization::instance().get("asset.no_project");
+		return res;
+	}
+	const std::string srcNorm = VFS::normalizePath(srcVirtualPath);
+	std::string dstNorm = VFS::normalizePath(dstVirtualPath);
+	if (!isSafeRelativeAssetPath(srcNorm) || !VFS::isSafeRelativePath(dstNorm, true))
+	{
+		res.errorMessage = "Invalid source or destination path";
+		return res;
+	}
+	if (!vfs_.exists(srcNorm) && !vfs_.directoryExists(srcNorm))
+	{
+		res.errorMessage = "Source does not exist: " + srcNorm;
+		return res;
+	}
+	// Auto-resolve target folder or duplicate collision suffix (_copy)
+	const std::filesystem::path srcFs = Paths::fromUtf8(srcNorm);
+	const bool isDir = vfs_.directoryExists(srcNorm);
+	if (dstNorm.empty() || vfs_.directoryExists(dstNorm))
+	{
+		const std::string base = Paths::toUtf8(srcFs.filename());
+		dstNorm = dstNorm.empty() ? base : VFS::normalizePath(dstNorm + "/" + base);
+	}
+	if (vfs_.exists(dstNorm) || vfs_.directoryExists(dstNorm))
+	{
+		const std::filesystem::path dstFs = Paths::fromUtf8(dstNorm);
+		const std::string parent = Paths::toUtf8(dstFs.parent_path());
+		const std::string stem = isDir ? Paths::toUtf8(dstFs.filename()) : Paths::toUtf8(dstFs.stem());
+		const std::string ext = isDir ? std::string() : Paths::toUtf8(dstFs.extension());
+		int idx = 1;
+		std::string cand;
+		do
+		{
+			const std::string suffix = (idx == 1) ? "_copy" : ("_copy_" + std::to_string(idx));
+			++idx;
+			cand = parent.empty() ? (stem + suffix + ext) : VFS::normalizePath(parent + "/" + stem + suffix + ext);
+		} while (vfs_.exists(cand) || vfs_.directoryExists(cand));
+		dstNorm = cand;
+	}
+	if (!isSafeRelativeAssetPath(dstNorm))
+	{
+		res.errorMessage = "Invalid resolved destination path";
+		return res;
+	}
+	if (!commandBus_.execute(std::make_unique<CopyPathCmd>(*this, srcNorm, dstNorm)))
+	{
+		res.errorMessage = "Failed to copy path";
+		return res;
+	}
+	res.success = true;
+	res.resultPath = dstNorm;
 	return res;
 }
 
@@ -1412,12 +1933,14 @@ void EditorSession::play()
 		prePlaySceneSnapshot_ = SceneSerializer::serializeToString(scene_);
 		physics_.clear();
 		particles_.clear();
+		tweens_.clear();
+		videos_.clear();
 		animLib_.clear();
 		animLib_.loadFromVFS(vfs_, assetDb_, &scene_);
 		clock_ = Time();
 		lua_.shutdown();
 		lua_.initialize();
-		lua_.bindSubsystems(&scene_, &vfs_, &assetDb_, &input_, &physics_, &audio_, &particles_, &clock_);
+		lua_.bindSubsystems(&scene_, &vfs_, &assetDb_, &input_, &physics_, &audio_, &particles_, &clock_, &tweens_, &videos_);
 		physics_.setContactCallback([this](const PhysicsContactEvent &ev) {
 			if (scene_.registry().isAlive(ev.entityA))
 				lua_.dispatchCollision(ev.entityA, ev.entityB, ev.isSensor, ev.began);
@@ -1444,10 +1967,12 @@ void EditorSession::stop()
 	physics_.setContactCallback(nullptr);
 	physics_.clear();
 	particles_.clear();
+	tweens_.clear();
+	videos_.clear();
 	audio_.stopMusic(0.0f);
 	lua_.shutdown();
 	lua_.initialize();
-	lua_.bindSubsystems(&scene_, &vfs_, &assetDb_, &input_, &physics_, &audio_, &particles_, &clock_);
+	lua_.bindSubsystems(&scene_, &vfs_, &assetDb_, &input_, &physics_, &audio_, &particles_, &clock_, &tweens_, &videos_);
 	if (!prePlaySceneSnapshot_.empty())
 	{
 		SceneSerializer::deserializeFromString(scene_, prePlaySceneSnapshot_);
@@ -1472,6 +1997,9 @@ void EditorSession::stepSimulation(float dt)
 	AnimationSystem::update(scene_, animLib_, dt, [this](Entity ent, const AnimationEvent &ev) {
 		lua_.dispatchAnimationEvent(ent, ev.eventName, ev.payload);
 	});
+	tweens_.update(scene_, dt);
+	KeyframeTimelineSystem::update(scene_, &vfs_, &assetDb_, dt);
+	videos_.update(scene_, vfs_, assetDb_, &audio_, dt);
 	particles_.update(scene_, dt);
 	lua_.update(dt);
 	scene_.updateWorldTransforms();
