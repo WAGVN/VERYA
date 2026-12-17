@@ -125,6 +125,22 @@ int ed_projectClose(lua_State *L)
 	return 0;
 }
 
+int ed_projectDelete(lua_State *L)
+{
+	auto *s = getSession(L);
+	const char *dir = luaL_checkstring(L, 1);
+	if (!s)
+	{
+		lua_pushboolean(L, 0);
+		lua_pushstring(L, "No session");
+		return 2;
+	}
+	const ProjectDeleteResult r = s->deleteProject(dir);
+	lua_pushboolean(L, r.success ? 1 : 0);
+	lua_pushstring(L, r.errorMessage.c_str());
+	return 2;
+}
+
 int ed_sceneNew(lua_State *L)
 {
 	auto *s = getSession(L);
@@ -179,6 +195,47 @@ int ed_entityFind(lua_State *L)
 	auto *s = getSession(L);
 	const Entity e = s ? s->scene().findByName(luaL_checkstring(L, 1)) : INVALID_ENTITY;
 	lua_pushinteger(L, static_cast<lua_Integer>(e.raw()));
+	return 1;
+}
+
+int ed_entitySetActive(lua_State *L)
+{
+	auto *s = getSession(L);
+	const uint64 raw = static_cast<uint64>(luaL_checkinteger(L, 1));
+	const Entity e(static_cast<uint32>(raw & 0xFFFFFFFFU), static_cast<uint32>(raw >> 32));
+	const bool active = lua_toboolean(L, 2) != 0;
+	lua_pushboolean(L, (s && s->setEntityActive(e, active)) ? 1 : 0);
+	return 1;
+}
+
+int ed_entityChangeType(lua_State *L)
+{
+	auto *s = getSession(L);
+	const uint64 raw = static_cast<uint64>(luaL_checkinteger(L, 1));
+	const Entity e(static_cast<uint32>(raw & 0xFFFFFFFFU), static_cast<uint32>(raw >> 32));
+	const char *preset = luaL_checkstring(L, 2);
+	lua_pushboolean(L, (s && s->changeEntityType(e, preset)) ? 1 : 0);
+	return 1;
+}
+
+int ed_entityCopy(lua_State *L)
+{
+	auto *s = getSession(L);
+	const uint64 raw = static_cast<uint64>(luaL_checkinteger(L, 1));
+	const Entity e(static_cast<uint32>(raw & 0xFFFFFFFFU), static_cast<uint32>(raw >> 32));
+	const std::string snap = s ? s->serializeEntityClipboard(e) : std::string();
+	lua_pushstring(L, snap.c_str());
+	return 1;
+}
+
+int ed_entityPaste(lua_State *L)
+{
+	auto *s = getSession(L);
+	const char *snap = luaL_checkstring(L, 1);
+	const float ox = static_cast<float>(luaL_optnumber(L, 2, 24.0));
+	const float oy = static_cast<float>(luaL_optnumber(L, 3, 24.0));
+	const Entity created = s ? s->pasteEntityClipboard(snap, INVALID_ENTITY, Vec2(ox, oy)) : INVALID_ENTITY;
+	lua_pushinteger(L, static_cast<lua_Integer>(created.raw()));
 	return 1;
 }
 
@@ -825,6 +882,7 @@ bool EditorLuaRunner::executeString(EditorSession &session, const std::string &c
 		{ "projectNew",           ed_projectNew           },
 		{ "projectOpen",          ed_projectOpen          },
 		{ "projectClose",         ed_projectClose         },
+		{ "projectDelete",        ed_projectDelete        },
 		{ "projectDir",           ed_projectDir           },
 		{ "isDirty",              ed_isDirty              },
 		{ "assetScan",            ed_assetScan            },
@@ -838,6 +896,10 @@ bool EditorLuaRunner::executeString(EditorSession &session, const std::string &c
 		{ "entityCreate",         ed_entityCreate         },
 		{ "entityDelete",         ed_entityDelete         },
 		{ "entityFind",           ed_entityFind           },
+		{ "entitySetActive",      ed_entitySetActive      },
+		{ "entityChangeType",     ed_entityChangeType     },
+		{ "entityCopy",           ed_entityCopy           },
+		{ "entityPaste",          ed_entityPaste          },
 		{ "componentSet",         ed_componentSet         },
 		{ "componentRemove",      ed_componentRemove      },
 		{ "prefabSave",           ed_prefabSave           },

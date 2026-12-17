@@ -464,6 +464,107 @@ void Localization::loadBuiltinStrings()
 	add("export.close", "Close", "关闭");
 	add("export.status_success", "Exported: ", "导出成功: ");
 	add("export.status_failed", "Failed: ", "导出失败: ");
+
+	// Milestone 10: UX optimization, module toggles, shortcuts, context menus, Audio & Render Debug
+	add("menu.settings", "Settings", "设置");
+
+	add("project.delete", "Delete Project...", "删除项目...");
+	add("project.delete_current", "Delete Current Project...", "删除当前项目...");
+	add("project.delete_title", "Delete Project Confirmation", "确认删除项目");
+	add("project.delete_confirm", "Permanently delete project '%s' and all its files from disk?\nPath: %s\nThis action cannot be undone!", "确定从磁盘永久删除项目“%s”及其全部文件吗？\n路径: %s\n此操作不可恢复！");
+	add("project.delete_failed", "Failed to delete project directory: ", "删除项目目录失败: ");
+
+	add("settings.reset_settings", "Reset Default Settings", "恢复默认设置");
+	add("settings.reset_layout", "Reset Default Layout", "恢复默认布局");
+	add("settings.reset_layout_hint", "Rebuilds factory dock layout and restores all default panels.", "重新构建出厂停靠布局并恢复全部默认模块窗口。");
+	add("settings.tab.modules", "Modules", "全局模块");
+	add("settings.tab.shortcuts", "Shortcuts", "快捷键");
+	add("settings.modules.desc", "Show or hide individual editor modules (persisted across sessions).", "全局显示或隐藏编辑器功能模块（状态自动持久化保存）：");
+	add("settings.modules.restore_all", "Restore Default Modules", "恢复默认模块显示");
+	add("settings.shortcuts.desc", "Click Rebind then press 1-3 keys (e.g. W, Shift+W, Ctrl+Shift+S). Conflicts block saving.", "点击“修改”后按下 1~3 个按键组合（如 W、Shift+W、Ctrl+Shift+S），存在冲突时禁止保存。");
+	add("settings.shortcuts.rebind", "Rebind", "修改");
+	add("settings.shortcuts.listening", "Press keys (Esc cancel)...", "请按键 (Esc 取消)...");
+	add("settings.shortcuts.reset_all", "Reset Default Shortcuts", "恢复默认快捷键");
+	add("settings.shortcuts.conflict", "Shortcut conflict with: %s (not saved)", "快捷键与“%s”冲突，无法保存！");
+
+	add("shortcut.play_toggle", "Play / Pause Simulation", "运行 / 暂停模拟");
+	add("shortcut.stop", "Stop Simulation", "停止模拟");
+	add("shortcut.step", "Step Single Frame", "单步步进一帧");
+	add("shortcut.save_scene", "Save Scene", "保存场景");
+	add("shortcut.undo", "Undo", "撤销");
+	add("shortcut.redo", "Redo", "重做");
+	add("shortcut.open_settings", "Open Settings", "打开设置中心");
+	add("shortcut.tool_move", "Viewport Tool: Move", "视口工具：移动");
+	add("shortcut.tool_rotate", "Viewport Tool: Rotate", "视口工具：旋转");
+	add("shortcut.tool_scale", "Viewport Tool: Scale", "视口工具：缩放");
+	add("shortcut.tool_shear", "Viewport Tool: Shear", "视口工具：剪切");
+	add("shortcut.reset_camera", "Viewport: Reset Camera", "视口：重置相机");
+	add("shortcut.duplicate_entity", "Copy Selected Entity", "复制选中实体");
+	add("shortcut.paste_entity", "Paste Entity", "粘贴实体");
+
+	add("hierarchy.eye_toggle", "Toggle Visibility (Active in Scene)", "切换实体可见性（睁眼可见 / 闭眼隐藏）");
+	add("hierarchy.delete_title", "Delete Entity", "删除实体");
+	add("hierarchy.delete_confirm", "Delete entity '%s' from the scene? (Undoable via Ctrl+Z)", "确定从场景中删除实体“%s”吗？（可通过 Ctrl+Z 撤销）");
+	add("ctx.rename", "Rename", "重命名");
+	add("ctx.change_type", "Change Type", "更改类型");
+	add("ctx.add_script", "Add Script...", "添加脚本...");
+	add("ctx.cut", "Cut", "剪切");
+	add("ctx.copy", "Copy", "复制");
+	add("ctx.paste", "Paste", "粘贴");
+	add("ctx.delete", "Delete...", "删除...");
+	add("ctx.close_panel", "Close / Hide Module", "关闭/隐藏此模块");
+	add("ctx.cycle_overlapping", "Overlapping Entities (%zu)", "重叠物体切换 (%zu)");
+	add("entity.add_script_title", "Attach / Create Script", "附加/新建实体脚本");
+	add("entity.script_path", "Script VFS Path", "脚本虚拟路径");
+
+	add("type.empty", "Empty Entity", "空实体");
+	add("type.sprite", "Sprite", "2D 精灵");
+	add("type.light2d", "Light 2D", "2D 光源");
+	add("type.camera2d", "Camera 2D", "2D 相机");
+	add("type.text2d", "Text 2D", "2D 文本");
+	add("type.audio_source2d", "Audio Source 2D", "2D 音源");
+	add("type.particle_emitter", "Particle Emitter", "粒子发射器");
+	add("type.tilemap", "Tilemap", "瓦片地图");
+	add("type.ui_element", "UI Element", "UI 元素");
+
+	add("tool.move", "Move", "移动");
+	add("tool.rotate", "Rotate", "旋转");
+	add("tool.scale", "Scale", "缩放");
+	add("tool.shear", "Shear", "剪切");
+	add("viewport.zoom_100", "Zoom: %.0f%%", "缩放: %.0f%%");
+	add("viewport.stats_short", "DC: %u | Quads: %u | Culled: %u", "绘制调用: %u | 四边形: %u | 剔除: %u");
+
+	add("panel.audio_debug", "Audio Debug", "音频调试");
+	add("audio.device", "Device: %s (%u Hz, %u ch)", "设备: %s (%u Hz, %u 声道)");
+	add("audio.null_warning", "Running on Null/Silent fallback device (no hardware playback).", "当前处于虚拟/静音回退设备模式（无硬件音频输出）。");
+	add("audio.stop_all", "Stop All Audio", "停止全部音频");
+	add("audio.buses", "Audio Buses & Meters", "音频总线与实时电平");
+	add("audio.mute", "Mute", "静音");
+	add("audio.music", "Music Stream", "背景音乐流");
+	add("audio.music_idle", "No background music playing", "当前无背景音乐播放");
+	add("audio.stop_music", "Stop Music", "停止音乐");
+	add("audio.voices", "Active SFX Voices (%zu)", "活跃音效实例 (%zu)");
+	add("audio.audition_entity", "Selected Entity AudioSource2D", "当前选中实体音源调试");
+	add("audio.play_preview", "Play Preview", "试听");
+	add("audio.stop", "Stop", "停止");
+	add("audio.spatial_info", "2D Spatial Pan: %.2f | Attenuation: %.0f%% | Min: %.0f Max: %.0f", "2D 声像: %.2f | 衰减系数: %.0f%% | 最小距离: %.0f 最大距离: %.0f");
+	add("audio.preview_missing", "Audio preview failed: missing or corrupt asset -> ", "音频试听失败（资源缺失或损坏）：");
+
+	add("panel.render_debug", "Render Debug", "渲染调试");
+	add("render.target_view", "Inspect Target", "查看渲染目标");
+	add("render.apply_to_viewport", "Show Target in Viewport", "在主视口显示该目标");
+	add("render.target.final", "Final Output", "最终输出 (Final)");
+	add("render.target.albedo", "G-Buffer Albedo", "G-Buffer 颜色 (Albedo)");
+	add("render.target.normal", "G-Buffer Normal", "G-Buffer 法线 (Normal)");
+	add("render.target.shadow", "Shadow Mask (R8)", "阴影遮罩 (ShadowMask)");
+	add("render.target.lit", "Lit Scene (HDR)", "光照合成 (Lit)");
+	add("render.bypass_lighting", "Bypass 2D Lighting", "旁路 2D 光照");
+	add("render.bypass_postprocess", "Bypass Post-Process", "旁路后处理");
+	add("render.capture_png", "Capture PNG...", "单帧截图 (PNG)...");
+	add("render.rec_start_avi", "Record Video (AVI)...", "录制视频 (AVI)...");
+	add("render.rec_start_png", "Record PNG Sequence...", "录制 PNG 序列...");
+	add("render.rec_stop", "Stop Recording (%u frames)", "停止录制 (%u 帧)");
+	add("render.rec_status", "Saved capture: ", "已保存采集文件: ");
 }
 
 }

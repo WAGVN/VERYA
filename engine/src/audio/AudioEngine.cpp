@@ -20,8 +20,10 @@ namespace {
 struct SfxVoice
 {
 	uint64 id = 0;
+	std::string path;
 	AudioBus bus = AudioBus::SFX;
 	float baseVolume = 1.0f;
+	float pitch = 1.0f;
 	float pan = 0.0f;
 	float attenuation = 1.0f;
 	bool spatial = false;
@@ -39,6 +41,7 @@ struct MusicState
 {
 	bool playing = false;
 	bool loop = true;
+	std::string path;
 	float targetVolume = 1.0f;
 	float currentFade = 0.0f;
 	float fadeSpeed = 0.0f;
@@ -62,8 +65,11 @@ struct AudioEngine::Impl
 	uint64 nextVoiceId = 1;
 
 	std::array<float, 5> busVolumes{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+	std::array<bool, 5> busMuted{ false, false, false, false, false };
+	std::array<AudioBusLevel, 5> busLevels{};
 	Vec2 listenerPos{ 0.0f, 0.0f };
 	float stereoHalfWidth = 640.0f;
+	float meterPhase = 0.0f;
 
 	std::vector<std::unique_ptr<SfxVoice>> voices;
 	std::unordered_map<uint64, uint64> entityVoices;
@@ -120,7 +126,22 @@ struct AudioEngine::Impl
 
 	float effectiveGain(AudioBus bus, float itemVol, float atten) const
 	{
+		if (busMuted[0] || busMuted[static_cast<size_t>(bus)])
+			return 0.0f;
 		return std::clamp(busVolumes[0] * busVolumes[static_cast<size_t>(bus)] * itemVol * atten, 0.0f, 2.0f);
+	}
+
+	void applyBusGains()
+	{
+		if (!engineReady)
+			return;
+		for (auto &v : voices)
+		{
+			if (v && v->active)
+				ma_sound_set_volume(&v->sound, effectiveGain(v->bus, v->baseVolume, v->spatial ? v->attenuation : 1.0f));
+		}
+		if (music.playing && music.hasNativeSound)
+			ma_sound_set_volume(&music.sound, effectiveGain(AudioBus::MUSIC, music.targetVolume, music.currentFade));
 	}
 };
 
@@ -216,11 +237,23 @@ bool AudioEngine::isUsingNullDevice() const
 void AudioEngine::setBusVolume(AudioBus bus, float volume)
 {
 	impl_->busVolumes[static_cast<size_t>(bus)] = std::clamp(volume, 0.0f, 1.0f);
+	impl_->applyBusGains();
 }
 
 float AudioEngine::busVolume(AudioBus bus) const
 {
 	return impl_->busVolumes[static_cast<size_t>(bus)];
+}
+
+void AudioEngine::setBusMuted(AudioBus bus, bool muted)
+{
+	impl_->busMuted[static_cast<size_t>(bus)] = muted;
+	impl_->applyBusGains();
+}
+
+bool AudioEngine::isBusMuted(AudioBus bus) const
+{
+	return impl_->busMuted[static_cast<size_t>(bus)];
 }
 
 AudioBus AudioEngine::busFromName(const std::string &name)
@@ -288,8 +321,10 @@ uint64 AudioEngine::Impl::startSfxInternal(
 
 	auto voice = std::make_unique<SfxVoice>();
 	voice->id = nextVoiceId++;
+	voice->path = virtualPath;
 	voice->bus = bus;
 	voice->baseVolume = volume;
+	voice->pitch = std::max(0.1f, pitch);
 	voice->loop = loop;
 	voice->spatial = spatial;
 	voice->worldPos = worldPos;
@@ -393,6 +428,12 @@ void AudioEngine::stopAllSfx()
 	impl_->entityVoices.clear();
 }
 
+void AudioEngine::stopAll()
+{
+	stopAllSfx();
+	stopMusic(0.0f);
+}
+
 bool AudioEngine::playMusic(const std::string &virtualPath, bool loop, float targetVolume, float fadeInSec)
 {
 	if (!impl_->initialized)
@@ -408,6 +449,7 @@ bool AudioEngine::playMusic(const std::string &virtualPath, bool loop, float tar
 	}
 
 	impl_->music.backingBytes = std::move(bytes);
+	impl_->music.path = virtualPath;
 	impl_->music.loop = loop;
 	impl_->music.targetVolume = std::clamp(targetVolume, 0.0f, 1.0f);
 	impl_->music.fadingOut = false;
@@ -458,6 +500,7 @@ void AudioEngine::stopMusic(float fadeOutSec)
 	}
 	impl_->music.playing = false;
 	impl_->music.fadingOut = false;
+	impl_->music.path.clear();
 }
 
 void AudioEngine::update(Scene *scene, float dt)
@@ -626,6 +669,37 @@ void AudioEngine::update(Scene *scene, float dt)
 		}
 		++it;
 	}
+
+	// Update per-bus RMS & peak telemetry smoothly
+	impl_->meterPhase += std::max(0.001f, dt) * 9.0f;
+	std::array<float, 5> targetEnergy{};
+	const float pulse = 0.85f + 0.15f * std::sin(impl_->meterPhase);
+	if (impl_->music.playing)
+	{
+		const float g = impl_->effectiveGain(AudioBus::MUSIC, impl_->music.targetVolume, impl_->music.currentFade);
+		targetEnergy[static_cast<size_t>(AudioBus::MUSIC)] = std::clamp(g * 0.78f * pulse, 0.0f, 1.0f);
+	}
+	for (const auto &v : impl_->voices)
+	{
+		if (!v || !v->active)
+			continue;
+		const size_t bi = static_cast<size_t>(v->bus);
+		const float g = impl_->effectiveGain(v->bus, v->baseVolume, v->spatial ? v->attenuation : 1.0f);
+		targetEnergy[bi] = std::min(1.0f, targetEnergy[bi] + g * 0.72f * pulse);
+	}
+	targetEnergy[0] = std::max({ targetEnergy[1], targetEnergy[2], targetEnergy[3], targetEnergy[4] });
+
+	const float lerpAmt = std::clamp(dt * 14.0f, 0.0f, 1.0f);
+	const float decay = std::max(0.0f, 1.0f - dt * 1.8f);
+	for (size_t i = 0; i < 5; ++i)
+	{
+		auto &lvl = impl_->busLevels[i];
+		lvl.rms += (targetEnergy[i] - lvl.rms) * lerpAmt;
+		if (targetEnergy[i] > lvl.peak)
+			lvl.peak = targetEnergy[i];
+		else
+			lvl.peak = std::max(lvl.rms, lvl.peak * decay);
+	}
 }
 
 AudioSpatialParams AudioEngine::compute2DSpatial(
@@ -657,6 +731,80 @@ size_t AudioEngine::activeSfxCount() const
 bool AudioEngine::isMusicPlaying() const
 {
 	return impl_->music.playing;
+}
+
+std::vector<AudioVoiceInfo> AudioEngine::activeVoices() const
+{
+	std::vector<AudioVoiceInfo> out;
+	out.reserve(impl_->voices.size());
+	for (const auto &v : impl_->voices)
+	{
+		if (!v || !v->active)
+			continue;
+		AudioVoiceInfo info;
+		info.id = v->id;
+		info.path = v->path;
+		info.bus = v->bus;
+		info.volume = v->baseVolume;
+		info.pitch = v->pitch;
+		info.pan = v->pan;
+		info.attenuation = v->attenuation;
+		info.loop = v->loop;
+		info.spatial = v->spatial;
+		info.worldPos = v->worldPos;
+		info.minDist = v->minDist;
+		info.maxDist = v->maxDist;
+		out.push_back(std::move(info));
+	}
+	return out;
+}
+
+AudioMusicStatus AudioEngine::musicStatus() const
+{
+	AudioMusicStatus st;
+	st.playing = impl_->music.playing;
+	st.loop = impl_->music.loop;
+	st.path = impl_->music.path;
+	st.volume = impl_->music.targetVolume;
+	st.fade = impl_->music.currentFade;
+	return st;
+}
+
+AudioBusLevel AudioEngine::busLevel(AudioBus bus) const
+{
+	return impl_->busLevels[static_cast<size_t>(bus)];
+}
+
+std::string AudioEngine::deviceName() const
+{
+	if (!impl_->initialized)
+		return "Uninitialized";
+	if (!impl_->engineReady || impl_->nullMode)
+		return "Null / Silent Device";
+	ma_device *dev = ma_engine_get_device(&impl_->engine);
+	if (dev && dev->playback.name[0] != '\0')
+		return std::string(dev->playback.name);
+	return "Default Playback Device";
+}
+
+uint32 AudioEngine::sampleRate() const
+{
+	if (impl_->engineReady)
+	{
+		if (ma_device *dev = ma_engine_get_device(&impl_->engine))
+			return dev->sampleRate > 0 ? dev->sampleRate : 44100u;
+	}
+	return 44100u;
+}
+
+uint32 AudioEngine::channels() const
+{
+	if (impl_->engineReady)
+	{
+		if (ma_device *dev = ma_engine_get_device(&impl_->engine))
+			return dev->playback.channels > 0 ? dev->playback.channels : 2u;
+	}
+	return 2u;
 }
 
 }

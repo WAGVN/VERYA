@@ -24,6 +24,7 @@ class ImGuiNvrhiBackend
 	void shutdown();
 
 	bool rebuildFontAtlas(nvrhi::IDevice *device, nvrhi::ICommandList *cmdList);
+	void clearTextureBindingCache();
 	void renderDrawData(ImDrawData *drawData, nvrhi::ICommandList *cmdList, nvrhi::IFramebuffer *targetFramebuffer);
 
   private:

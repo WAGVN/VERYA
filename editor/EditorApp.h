@@ -4,8 +4,10 @@
 #include "ImGuiNvrhiBackend.h"
 #include <verya/assets/AssetManager.h>
 #include <verya/core/Time.h>
+#include <verya/editor/EditorRegistries.h>
 #include <verya/editor/EditorSession.h>
 #include <verya/editor/EditorSettings.h>
+#include <verya/editor/VideoRecorder.h>
 #include <verya/graphics/Camera2D.h>
 #include <verya/graphics/ChunkStreamer.h>
 #include <verya/graphics/Font.h>
@@ -16,13 +18,15 @@
 #include <verya/rhi/Texture2D.h>
 #include <verya/rhi/VulkanContext.h>
 #include <array>
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace verya {
 
-/// Dear ImGui Docking GUI frontend over EditorSession (bilingual ZH/EN, Launcher, Settings Center)
+/// Dear ImGui Docking GUI frontend over EditorSession (bilingual ZH/EN, Launcher, Settings Center, Debug Panels)
 class EditorApp
 {
   public:
@@ -36,6 +40,14 @@ class EditorApp
 	{
 		PROJECT_MANAGER = 0,
 		WORKSPACE
+	};
+
+	enum class ViewportToolMode : uint8
+	{
+		MOVE = 0,
+		ROTATE,
+		SCALE,
+		SHEAR
 	};
 
 	enum class PendingAction : uint8
@@ -61,7 +73,10 @@ class EditorApp
 		BROWSE_NEW_PROJECT_DIR,
 		BROWSE_EXPORT_DIR,
 		BROWSE_SETTINGS_PROJECT_DIR,
-		BROWSE_SETTINGS_EXPORT_DIR
+		BROWSE_SETTINGS_EXPORT_DIR,
+		CAPTURE_SCREENSHOT_PNG,
+		RECORD_VIDEO_AVI,
+		RECORD_PNG_SEQ_DIR
 	};
 
 	struct CachedTilemap
@@ -71,9 +86,13 @@ class EditorApp
 		ChunkStreamer streamer;
 	};
 
+	void initRegistries();
+	void saveModuleVisibilitySettings();
+	void saveShortcutSettings();
 	void buildBaseThemeStyle();
 	void applyUiScale();
 	void pollContentScale();
+	bool isChordTriggered(const KeyChord &chord) const;
 	void handleShortcuts();
 	void updateWindowTitle();
 	void *nativeWindowHandle() const;
@@ -92,6 +111,16 @@ class EditorApp
 	void processDeferredFileDialog();
 	void syncExportBufferFromSettings();
 
+	void enableFullTitleBarDockDrag();
+	void drawPanelBlankContextMenu(const std::string &moduleId, const std::function<void()> &extraItems = {});
+	void openDeleteProjectModal(const std::string &name, const std::string &path);
+	void openDeleteEntityModal(Entity entity);
+	void openAddScriptModal(Entity entity);
+	void renderEntityContextMenuItems(const std::string &scope, Entity target);
+	std::vector<Entity> collectWorldEntitiesAt(const Vec2 &worldPos) const;
+	void drawViewportRulersAndGrid(const Vec2 &imgMin, const Vec2 &avail, const Vec2 &fbScale);
+	void drawViewportGizmoOverlay(const Vec2 &imgMin, const Vec2 &avail, const Vec2 &fbScale);
+
 	void drawProjectManager();
 	void drawMenuBar();
 	void drawViewportPanel();
@@ -100,6 +129,8 @@ class EditorApp
 	void drawAssetBrowserPanel();
 	void drawConsolePanel();
 	void drawProfilerPanel();
+	void drawAudioDebugPanel();
+	void drawRenderDebugPanel();
 
 	void drawNewProjectModal();
 	void drawSettingsModal();
@@ -109,11 +140,19 @@ class EditorApp
 	void drawRenameAssetModal();
 	void drawExportModal();
 	void drawMissingProjectModal();
+	void drawDeleteProjectModal();
+	void drawDeleteEntityModal();
+	void drawAddScriptModal();
 
-	bool drawGearIconButton(const char *id, float heightPx, const char *tooltip);
+	bool drawEyeIconButton(const char *id, bool visible, float heightPx, const char *tooltip);
 
 	EditorSession session_;
 	EditorSettings settings_;
+	EditorModuleRegistry moduleRegistry_;
+	ShortcutRegistry shortcutRegistry_;
+	ContextMenuRegistry contextMenuRegistry_;
+	VideoRecorder videoRecorder_;
+
 	Window window_;
 	VulkanContext rhi_;
 	ImGuiNvrhiBackend imguiBackend_;
@@ -130,6 +169,7 @@ class EditorApp
 	bool autoScrollConsole_ = true;
 
 	EditorMode mode_ = EditorMode::PROJECT_MANAGER;
+	ViewportToolMode toolMode_ = ViewportToolMode::MOVE;
 	bool hasPersistedDirtyState_ = false;
 	bool allowExitWithoutPrompt_ = false;
 
@@ -141,10 +181,30 @@ class EditorApp
 	float dpiScale_ = 1.0f;
 	float appliedUiScale_ = 1.0f;
 	bool usingTtfFont_ = false;
-	ImVec4 swapchainClearColor_{ 0.09f, 0.10f, 0.12f, 1.00f };
-	ImVec4 accentColor_{ 0.24f, 0.56f, 0.94f, 1.00f };
-	ImVec4 dangerColor_{ 0.78f, 0.24f, 0.24f, 1.00f };
-	ImVec4 successColor_{ 0.20f, 0.66f, 0.38f, 1.00f };
+	Vec4 swapchainClearColor_{ 0.09f, 0.10f, 0.12f, 1.00f };
+	Vec4 accentColor_{ 0.24f, 0.56f, 0.94f, 1.00f };
+	Vec4 dangerColor_{ 0.78f, 0.24f, 0.24f, 1.00f };
+	Vec4 successColor_{ 0.20f, 0.66f, 0.38f, 1.00f };
+
+	// Viewport interaction state
+	bool gizmoDragging_ = false;
+	Vec2 gizmoDragStartWorld_{ 0.0f, 0.0f };
+	Transform2DComponent gizmoStartTransform_{};
+	Vec2 rightClickLastScreen_{ -1000.0f, -1000.0f };
+	std::vector<Entity> rightClickCandidates_;
+	size_t rightClickCycleIdx_ = 0;
+	bool openViewportEntityCtx_ = false;
+
+	// Audio & Render debug state
+	RenderDebugView renderDebugView_ = RenderDebugView::FINAL;
+	bool applyDebugViewToViewport_ = false;
+	bool bypassLighting_ = false;
+	bool bypassPostProcess_ = false;
+	std::string captureFeedbackMsg_;
+	std::string audioFeedbackMsg_;
+	std::string audioPreviewPath_;
+	std::string capturingShortcutId_;
+	std::string shortcutErrorMsg_;
 
 	// Filters & search buffers
 	char recentSearchBuf_[128] = "";
@@ -156,52 +216,77 @@ class EditorApp
 	char luaReplBuf_[512] = "";
 	int logFilterLevel_ = 0;
 	char logModuleFilter_[64] = "";
+	std::string entityClipboardJson_;
 
-	// Modals & dialog states
+	// Modals & dialog states (every modal uses a one-shot open flag to guarantee reliable close)
 	bool showNewProjectModal_ = false;
+	bool openNewProjectPopup_ = false;
 	char newProjNameBuf_[128] = "MyVeryaGame";
 	char newProjDirBuf_[260] = "";
 	std::string newProjError_;
 	std::string launcherError_;
 
 	bool showMissingProjModal_ = false;
+	bool openMissingProjPopup_ = false;
 	std::string missingProjPath_;
 	std::string missingProjName_;
 
+	bool showDeleteProjModal_ = false;
+	bool openDeleteProjPopup_ = false;
+	std::string deleteProjPath_;
+	std::string deleteProjName_;
+	std::string deleteProjError_;
+
 	bool showSettingsModal_ = false;
+	bool openSettingsPopup_ = false;
 	int settingsCategory_ = 0;
 	bool confirmClearRecent_ = false;
 	char settingsDefaultProjBuf_[260] = "";
 	char settingsDefaultExportBuf_[260] = "dist";
 
 	bool showUnsavedModal_ = false;
+	bool openUnsavedPopup_ = false;
 	PendingAction pendingAction_ = PendingAction::NONE;
 	std::string pendingActionPath_;
 	DeferredDialogRequest pendingDialog_ = DeferredDialogRequest::NONE;
 
 	bool showNewSceneModal_ = false;
+	bool openNewScenePopup_ = false;
 	char newSceneNameBuf_[128] = "Level1";
 	char newScenePathBuf_[260] = "";
 	std::string newSceneError_;
 
 	bool showRenameSceneModal_ = false;
+	bool openRenameScenePopup_ = false;
 	char renameSceneNameBuf_[128] = "";
 	bool renameSceneFileAlso_ = true;
 	std::string renameSceneError_;
 
 	bool showRenameAssetModal_ = false;
+	bool openRenameAssetPopup_ = false;
 	std::string renameAssetOldPath_;
 	char renameAssetNewBuf_[260] = "";
 	std::string renameAssetError_;
 
-	char renameEntityBuf_[128] = "";
-	bool openRenameEntityPopup_ = false;
-	Entity renameEntityTarget_ = INVALID_ENTITY;
+	bool showDeleteEntityModal_ = false;
+	bool openDeleteEntityPopup_ = false;
+	Entity deleteEntityTarget_ = INVALID_ENTITY;
+	std::string deleteEntityName_;
+
+	bool showAddScriptModal_ = false;
+	bool openAddScriptPopup_ = false;
+	Entity addScriptTarget_ = INVALID_ENTITY;
+	char addScriptPathBuf_[260] = "scripts/player.lua";
 
 	bool showExportModal_ = false;
+	bool openExportPopup_ = false;
 	char exportDirBuf_[260] = "dist";
 	char exportNameBuf_[128] = "VeryaGame";
 	std::string exportStatus_;
+
+	Entity renameEntityTarget_ = INVALID_ENTITY;
+	char renameEntityBuf_[128] = "";
+	bool openRenameEntityPopup_ = false;
 };
 
 }

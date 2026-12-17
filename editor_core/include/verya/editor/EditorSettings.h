@@ -4,6 +4,7 @@
 #include <verya/core/Types.h>
 #include <filesystem>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace verya {
@@ -33,6 +34,8 @@ struct EditorSettingsData
 	std::string defaultProjectDir;
 	std::string defaultExportDir = "dist";
 	std::vector<RecentProjectEntry> recentProjects;
+	std::unordered_map<std::string, bool> moduleVisibility;
+	std::unordered_map<std::string, std::string> customShortcuts;
 };
 
 /// Persistent editor preferences and recent project registry stored in per-user data dir

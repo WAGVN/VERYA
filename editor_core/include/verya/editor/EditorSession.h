@@ -42,6 +42,14 @@ struct AssetRenameResult
 	std::string errorMessage;
 };
 
+struct ProjectDeleteResult
+{
+	bool success = false;
+	std::string errorMessage;
+};
+
+class EditorSettings;
+
 /// Core headless editor session driving all GUI, CLI, and Lua automation operations through CommandBus
 class EditorSession
 {
@@ -55,6 +63,7 @@ class EditorSession
 	bool createProject(const std::string &projectDir, const std::string &projectName = "NewVeryaProject");
 	bool openProject(const std::string &projectDir);
 	void closeProject();
+	ProjectDeleteResult deleteProject(const std::string &projectDir, EditorSettings *settings = nullptr);
 	bool hasProject() const { return !projectDir_.empty(); }
 	size_t scanAssets();
 
@@ -77,6 +86,10 @@ class EditorSession
 	Entity createEntity(const std::string &name = "Entity", Entity parent = INVALID_ENTITY);
 	bool deleteEntity(Entity entity);
 	bool renameEntity(Entity entity, const std::string &newName);
+	bool setEntityActive(Entity entity, bool active);
+	bool changeEntityType(Entity entity, const std::string &presetType);
+	std::string serializeEntityClipboard(Entity entity) const;
+	Entity pasteEntityClipboard(const std::string &jsonSnapshot, Entity parent = INVALID_ENTITY, Vec2 positionOffset = Vec2(24.0f, 24.0f));
 	bool setEntityParent(Entity child, Entity newParent);
 	bool setComponent(Entity entity, const std::string &typeName, const nlohmann::json &fields);
 	bool removeComponent(Entity entity, const std::string &typeName);

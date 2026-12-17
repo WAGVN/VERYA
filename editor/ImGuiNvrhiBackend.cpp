@@ -176,6 +176,12 @@ bool ImGuiNvrhiBackend::rebuildFontAtlas(nvrhi::IDevice * /*device*/, nvrhi::ICo
 	return true;
 }
 
+void ImGuiNvrhiBackend::clearTextureBindingCache()
+{
+	if (impl_)
+		impl_->bindingSets.clear();
+}
+
 void ImGuiNvrhiBackend::renderDrawData(ImDrawData *drawData, nvrhi::ICommandList *cmdList, nvrhi::IFramebuffer *targetFramebuffer)
 {
 	if (!impl_->device || !drawData || !cmdList || !targetFramebuffer)

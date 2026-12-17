@@ -180,6 +180,24 @@ bool EditorSettings::load(const std::filesystem::path &filePath)
 			}
 		}
 
+		if (doc.contains("moduleVisibility") && doc["moduleVisibility"].is_object())
+		{
+			for (auto it = doc["moduleVisibility"].begin(); it != doc["moduleVisibility"].end(); ++it)
+			{
+				if (it.value().is_boolean())
+					loaded.moduleVisibility[it.key()] = it.value().get<bool>();
+			}
+		}
+
+		if (doc.contains("shortcuts") && doc["shortcuts"].is_object())
+		{
+			for (auto it = doc["shortcuts"].begin(); it != doc["shortcuts"].end(); ++it)
+			{
+				if (it.value().is_string())
+					loaded.customShortcuts[it.key()] = it.value().get<std::string>();
+			}
+		}
+
 		data_ = std::move(loaded);
 		return true;
 	}
@@ -221,6 +239,16 @@ bool EditorSettings::save(const std::filesystem::path &filePath) const
 	}
 	doc["recentProjects"] = recArr;
 
+	nlohmann::json modObj = nlohmann::json::object();
+	for (const auto &kv : data_.moduleVisibility)
+		modObj[kv.first] = kv.second;
+	doc["moduleVisibility"] = modObj;
+
+	nlohmann::json scObj = nlohmann::json::object();
+	for (const auto &kv : data_.customShortcuts)
+		scObj[kv.first] = kv.second;
+	doc["shortcuts"] = scObj;
+
 	const std::string dump = doc.dump(2) + "\n";
 	std::ofstream out(target, std::ios::out | std::ios::binary | std::ios::trunc);
 	if (!out.is_open())
@@ -238,6 +266,8 @@ void EditorSettings::resetPreferences()
 	data_.theme = EditorTheme::DARK_SLATE;
 	data_.defaultProjectDir = defaultProjectsRoot();
 	data_.defaultExportDir = "dist";
+	data_.moduleVisibility.clear();
+	data_.customShortcuts.clear();
 }
 
 void EditorSettings::recordRecentProject(const std::string &name, const std::string &projectDir)

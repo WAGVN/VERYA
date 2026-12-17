@@ -4,6 +4,7 @@
 #include <verya/core/Log.h>
 #include <verya/ecs/Prefab.h>
 #include <verya/ecs/SceneSerializer.h>
+#include <verya/editor/EditorSettings.h>
 #include <verya/graphics/Animation.h>
 #include <verya/graphics/ParallaxLayer.h>
 #include <verya/graphics/Shadow2D.h>
@@ -628,6 +629,238 @@ class RenameAssetCmd final : public IEditorCommand
 	std::string newFull_;
 };
 
+class SetEntityActiveCmd final : public IEditorCommand
+{
+  public:
+	SetEntityActiveCmd(Scene &scene, Entity entity, bool active)
+	    : scene_(scene), uuid_(scene.registry().get<TagComponent>(entity).uuid), newActive_(active)
+	{
+		oldActive_ = scene_.registry().get<TagComponent>(entity).active;
+	}
+
+	bool execute() override
+	{
+		const Entity e = scene_.findByUUID(uuid_);
+		if (!e.isValid())
+			return false;
+		scene_.registry().get<TagComponent>(e).active = newActive_;
+		scene_.updateWorldTransforms();
+		return true;
+	}
+
+	bool undo() override
+	{
+		const Entity e = scene_.findByUUID(uuid_);
+		if (!e.isValid())
+			return false;
+		scene_.registry().get<TagComponent>(e).active = oldActive_;
+		scene_.updateWorldTransforms();
+		return true;
+	}
+
+	std::string description() const override { return std::string("SetEntityActive(") + (newActive_ ? "1" : "0") + ")"; }
+
+  private:
+	Scene &scene_;
+	UUID uuid_;
+	bool oldActive_ = true;
+	bool newActive_ = true;
+};
+
+class ChangeEntityTypeCmd final : public IEditorCommand
+{
+  public:
+	ChangeEntityTypeCmd(Scene &scene, Entity entity, std::string presetType)
+	    : scene_(scene), uuid_(scene.registry().get<TagComponent>(entity).uuid), preset_(std::move(presetType))
+	{
+		beforeSnapshot_ = SceneSerializer::serializeEntity(scene_.registry(), entity);
+	}
+
+	bool execute() override
+	{
+		const Entity e = scene_.findByUUID(uuid_);
+		if (!e.isValid())
+			return false;
+
+		auto &reg = scene_.registry();
+		static constexpr const char *kTypeComps[] = {
+			"Sprite", "Light2D", "Camera2D", "Text2D", "AudioSource2D", "ParticleEmitter", "Tilemap", "UIElement"
+		};
+		for (const char *c : kTypeComps)
+		{
+			if (c != preset_)
+				SceneSerializer::removeComponentByName(reg, e, c);
+		}
+
+		if (auto *tag = reg.tryGet<TagComponent>(e))
+			tag->tag = preset_;
+
+		if (preset_ == "Sprite" && !reg.has<SpriteComponent>(e))
+		{
+			SceneSerializer::deserializeComponentByName(reg, e, "Sprite", nlohmann::json{
+			                                                                  { "size", { 64.0f, 64.0f }             },
+                                                                              { "tint", { 0.45f, 0.78f, 1.0f, 1.0f } }
+            });
+		}
+		else if (preset_ == "Light2D" && !reg.has<Light2DComponent>(e))
+		{
+			SceneSerializer::deserializeComponentByName(reg, e, "Light2D", nlohmann::json{
+			                                                                   { "radius",    260.0f },
+                                                                               { "intensity", 1.5f   }
+            });
+		}
+		else if (preset_ == "Camera2D" && !reg.has<Camera2DComponent>(e))
+		{
+			SceneSerializer::deserializeComponentByName(reg, e, "Camera2D", nlohmann::json{
+			                                                                    { "zoom", 1.0f }
+            });
+		}
+		else if (preset_ == "Text2D" && !reg.has<Text2DComponent>(e))
+		{
+			SceneSerializer::deserializeComponentByName(reg, e, "Text2D", nlohmann::json{
+			                                                                  { "text",     "Text2D" },
+                                                                              { "fontSize", 24.0f    }
+            });
+		}
+		else if (preset_ == "AudioSource2D" && !reg.has<AudioSource2DComponent>(e))
+		{
+			SceneSerializer::deserializeComponentByName(reg, e, "AudioSource2D", nlohmann::json::object());
+		}
+		else if (preset_ == "ParticleEmitter" && !reg.has<ParticleEmitterComponent>(e))
+		{
+			SceneSerializer::deserializeComponentByName(reg, e, "ParticleEmitter", nlohmann::json::object());
+		}
+		else if (preset_ == "Tilemap" && !reg.has<TilemapComponent>(e))
+		{
+			SceneSerializer::deserializeComponentByName(reg, e, "Tilemap", nlohmann::json::object());
+		}
+		else if (preset_ == "UIElement" && !reg.has<UIElementComponent>(e))
+		{
+			SceneSerializer::deserializeComponentByName(reg, e, "UIElement", nlohmann::json::object());
+		}
+		return true;
+	}
+
+	bool undo() override
+	{
+		const Entity e = scene_.findByUUID(uuid_);
+		if (!e.isValid())
+			return false;
+		auto &reg = scene_.registry();
+		static constexpr const char *kTypeComps[] = {
+			"Sprite", "Light2D", "Camera2D", "Text2D", "AudioSource2D", "ParticleEmitter", "Tilemap", "UIElement"
+		};
+		for (const char *c : kTypeComps)
+			SceneSerializer::removeComponentByName(reg, e, c);
+
+		if (auto *tag = reg.tryGet<TagComponent>(e))
+		{
+			if (beforeSnapshot_.contains("tag") && beforeSnapshot_["tag"].is_string())
+				tag->tag = beforeSnapshot_["tag"].get<std::string>();
+		}
+		if (beforeSnapshot_.contains("components") && beforeSnapshot_["components"].is_object())
+		{
+			for (auto it = beforeSnapshot_["components"].begin(); it != beforeSnapshot_["components"].end(); ++it)
+				SceneSerializer::deserializeComponentByName(reg, e, it.key(), it.value());
+		}
+		return true;
+	}
+
+	std::string description() const override { return "ChangeEntityType(" + preset_ + ")"; }
+
+  private:
+	Scene &scene_;
+	UUID uuid_;
+	std::string preset_;
+	nlohmann::json beforeSnapshot_;
+};
+
+class PasteEntityCmd final : public IEditorCommand
+{
+  public:
+	PasteEntityCmd(Scene &scene, nlohmann::json snapshot, Entity parent, Vec2 offset)
+	    : scene_(scene), snapshot_(std::move(snapshot)), parentUuid_(parent.isValid() && scene.registry().has<TagComponent>(parent) ? scene.registry().get<TagComponent>(parent).uuid : UUID::null()), offset_(offset)
+	{
+	}
+
+	bool execute() override
+	{
+		if (snapshot_.is_null())
+			return false;
+
+		if (createdUuid_.isValid())
+		{
+			nlohmann::json s = snapshot_;
+			s["uuid"] = createdUuid_.toString();
+			created_ = SceneSerializer::deserializeEntity(scene_.registry(), s, false);
+		}
+		else
+		{
+			created_ = SceneSerializer::deserializeEntity(scene_.registry(), snapshot_, true);
+			if (created_.isValid())
+			{
+				createdUuid_ = scene_.registry().get<TagComponent>(created_).uuid;
+				if (auto *tr = scene_.registry().tryGet<Transform2DComponent>(created_))
+					tr->position += offset_;
+				snapshot_ = SceneSerializer::serializeEntity(scene_.registry(), created_);
+			}
+		}
+		if (!created_.isValid())
+			return false;
+
+		if (parentUuid_.isValid())
+		{
+			const Entity p = scene_.findByUUID(parentUuid_);
+			if (p.isValid())
+				scene_.setParent(created_, p);
+		}
+		scene_.indexEntityUuid(created_, createdUuid_);
+		scene_.updateWorldTransforms();
+		return true;
+	}
+
+	bool undo() override
+	{
+		const Entity e = scene_.findByUUID(createdUuid_);
+		if (!e.isValid())
+			return false;
+		scene_.destroyEntity(e);
+		created_ = INVALID_ENTITY;
+		return true;
+	}
+
+	std::string description() const override { return "PasteEntity"; }
+	Entity created() const { return created_; }
+
+  private:
+	Scene &scene_;
+	nlohmann::json snapshot_;
+	UUID parentUuid_;
+	UUID createdUuid_;
+	Vec2 offset_{ 24.0f, 24.0f };
+	Entity created_ = INVALID_ENTITY;
+};
+
+std::string normalizeCompareProjPath(const std::string &p)
+{
+	if (p.empty())
+		return {};
+	std::error_code ec;
+	std::filesystem::path fp = Paths::fromUtf8(p).lexically_normal();
+	if (fp.is_relative())
+		fp = std::filesystem::absolute(fp, ec).lexically_normal();
+	std::string s = Paths::toUtf8(fp);
+	std::replace(s.begin(), s.end(), '\\', '/');
+	while (s.size() > 1 && s.back() == '/')
+		s.pop_back();
+#ifdef _WIN32
+	std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) {
+		return static_cast<char>(std::tolower(c));
+	});
+#endif
+	return s;
+}
+
 }
 
 ///////////////////////////////////////////////////////////
@@ -741,6 +974,7 @@ bool EditorSession::openProject(const std::string &projectDir)
 void EditorSession::closeProject()
 {
 	stop();
+	audio_.stopAll();
 	scene_.clear();
 	commandBus_.clear();
 	vfs_.clearMounts();
@@ -751,6 +985,41 @@ void EditorSession::closeProject()
 	selectedEntity_ = INVALID_ENTITY;
 	savedRevision_ = commandBus_.revision();
 	manualDirty_ = false;
+}
+
+ProjectDeleteResult EditorSession::deleteProject(const std::string &projectDir, EditorSettings *settings)
+{
+	ProjectDeleteResult res;
+	if (!EditorSettings::isProjectValid(projectDir))
+	{
+		res.errorMessage = "Target is not a valid Verya project directory (missing project.vproj)";
+		return res;
+	}
+
+	const std::string targetNorm = normalizeCompareProjPath(projectDir);
+	const std::string activeNorm = normalizeCompareProjPath(projectDir_);
+	if (!activeNorm.empty() && activeNorm == targetNorm)
+		closeProject();
+
+	std::error_code ec;
+	const std::filesystem::path root = Paths::fromUtf8(projectDir);
+	std::filesystem::remove_all(root, ec);
+	if (ec || std::filesystem::exists(root, ec))
+	{
+		res.errorMessage = ec ? ec.message() : "Failed to remove all project files";
+		return res;
+	}
+
+	if (settings)
+	{
+		settings->removeRecentProject(projectDir);
+		settings->save();
+	}
+
+	ActionHistory::instance().record("Project", "Deleted project " + projectDir);
+	VERYA_LOG_INFO("Project", "Deleted project directory cleanly: ", projectDir);
+	res.success = true;
+	return res;
 }
 
 bool EditorSession::hasUnsavedChanges() const
@@ -1031,6 +1300,47 @@ bool EditorSession::renameEntity(Entity entity, const std::string &newName)
 	if (!scene_.registry().isAlive(entity))
 		return false;
 	return commandBus_.execute(std::make_unique<RenameEntityCmd>(scene_, entity, newName));
+}
+
+bool EditorSession::setEntityActive(Entity entity, bool active)
+{
+	if (!scene_.registry().isAlive(entity))
+		return false;
+	return commandBus_.execute(std::make_unique<SetEntityActiveCmd>(scene_, entity, active));
+}
+
+bool EditorSession::changeEntityType(Entity entity, const std::string &presetType)
+{
+	if (!scene_.registry().isAlive(entity) || presetType.empty())
+		return false;
+	return commandBus_.execute(std::make_unique<ChangeEntityTypeCmd>(scene_, entity, presetType));
+}
+
+std::string EditorSession::serializeEntityClipboard(Entity entity) const
+{
+	if (!scene_.registry().isAlive(entity))
+		return {};
+	return SceneSerializer::serializeEntity(scene_.registry(), entity).dump();
+}
+
+Entity EditorSession::pasteEntityClipboard(const std::string &jsonSnapshot, Entity parent, Vec2 positionOffset)
+{
+	if (jsonSnapshot.empty())
+		return INVALID_ENTITY;
+	try
+	{
+		const nlohmann::json snap = nlohmann::json::parse(jsonSnapshot);
+		auto cmd = std::make_unique<PasteEntityCmd>(scene_, snap, parent, positionOffset);
+		PasteEntityCmd *raw = cmd.get();
+		if (!commandBus_.execute(std::move(cmd)))
+			return INVALID_ENTITY;
+		selectedEntity_ = raw->created();
+		return selectedEntity_;
+	}
+	catch (...)
+	{
+		return INVALID_ENTITY;
+	}
 }
 
 bool EditorSession::setEntityParent(Entity child, Entity newParent)

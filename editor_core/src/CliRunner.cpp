@@ -16,12 +16,15 @@ void CliRunner::printHelp()
 	std::cout << "Verya 2D Engine CLI (verya_cli)\n"
 	          << "Commands:\n"
 	          << "  project new <dir> [--name <Title>]\n"
+	          << "  project delete <dir>\n"
 	          << "  asset scan <projectDir>\n"
 	          << "  asset import <projectDir> <sourceFile> [--subdir <dir>]\n"
 	          << "  asset rename <projectDir> <oldVirtualPath> <newName>\n"
 	          << "  scene new <projectDir> <scenePath> [--name <SceneName>]\n"
 	          << "  scene rename <projectDir> <scenePath> --name <NewName>\n"
 	          << "  entity create <projectDir> <scenePath> --name <Name>\n"
+	          << "  entity active <projectDir> <scenePath> --entity <Name> --active <0|1>\n"
+	          << "  entity type <projectDir> <scenePath> --entity <Name> --type <Preset>\n"
 	          << "  component set <projectDir> <scenePath> --entity <Name> --type <Type> --json <Json>\n"
 	          << "  script <projectDirOrEmpty> <script.lua>\n"
 	          << "  batch <projectDir> <commands.json>\n"
@@ -61,6 +64,17 @@ int CliRunner::runArgs(const std::vector<std::string> &args)
 	{
 		const std::string name = getFlag("--name", "VeryaGame");
 		return session.createProject(args[2], name) ? 0 : 1;
+	}
+
+	if (cmd == "project" && args.size() >= 3 && args[1] == "delete")
+	{
+		const ProjectDeleteResult r = session.deleteProject(args[2]);
+		if (!r.success)
+		{
+			VERYA_LOG_ERROR("CLI", r.errorMessage);
+			return 1;
+		}
+		return 0;
 	}
 
 	if (cmd == "asset" && args.size() >= 3 && args[1] == "scan")
@@ -124,6 +138,28 @@ int CliRunner::runArgs(const std::vector<std::string> &args)
 		const std::string name = getFlag("--name", "Entity");
 		const Entity e = session.createEntity(name);
 		return (e.isValid() && session.saveScene(args[3])) ? 0 : 1;
+	}
+
+	if (cmd == "entity" && args.size() >= 4 && args[1] == "active")
+	{
+		if (!session.openProject(args[2]) || !session.loadScene(args[3]))
+			return 1;
+		const Entity e = session.scene().findByName(getFlag("--entity"));
+		if (!e.isValid())
+			return 1;
+		const bool act = (getFlag("--active", "1") != "0");
+		return (session.setEntityActive(e, act) && session.saveScene(args[3])) ? 0 : 1;
+	}
+
+	if (cmd == "entity" && args.size() >= 4 && args[1] == "type")
+	{
+		if (!session.openProject(args[2]) || !session.loadScene(args[3]))
+			return 1;
+		const Entity e = session.scene().findByName(getFlag("--entity"));
+		const std::string preset = getFlag("--type");
+		if (!e.isValid() || preset.empty())
+			return 1;
+		return (session.changeEntityType(e, preset) && session.saveScene(args[3])) ? 0 : 1;
 	}
 
 	if (cmd == "component" && args.size() >= 4 && args[1] == "set")

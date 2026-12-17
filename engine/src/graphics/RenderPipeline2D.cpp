@@ -122,27 +122,37 @@ void RenderPipeline2D::renderFrame(
 	// Pass 2: 2D Shadow Occluder Mask (R8_UNORM)
 	shadowSys_.renderOccluderMask(cmdList, scene, camera, shadowMaskRT_);
 
-	// Pass 3: Per-pixel 2D Normal-Mapped Lighting
-	nvrhi::ITexture *lightmapTex = callbacks.lightmapTexture;
-	if (!lightmapTex && scene.lighting().lightmap.isValid() && callbacks.resolveTexture)
-		lightmapTex = callbacks.resolveTexture(scene.lighting().lightmap, AssetRef{}).albedo;
+	// Pass 3: Per-pixel 2D Normal-Mapped Lighting (or clean bypass copy for debugging)
+	if (callbacks.bypassLighting)
+	{
+		cmdList->copyTexture(litRT_.colorTexture(), nvrhi::TextureSlice(), gbufferRT_.colorTexture(), nvrhi::TextureSlice());
+	}
+	else
+	{
+		nvrhi::ITexture *lightmapTex = callbacks.lightmapTexture;
+		if (!lightmapTex && scene.lighting().lightmap.isValid() && callbacks.resolveTexture)
+			lightmapTex = callbacks.resolveTexture(scene.lighting().lightmap, AssetRef{}).albedo;
 
-	lightingPass_.render(
-	    cmdList,
-	    scene,
-	    camera,
-	    gbufferRT_.colorTexture(),
-	    gbufferRT_.secondaryTexture(),
-	    shadowMaskRT_.colorTexture(),
-	    litRT_.framebuffer(),
-	    lightmapTex,
-	    callbacks.shadowStrength);
+		lightingPass_.render(
+		    cmdList,
+		    scene,
+		    camera,
+		    gbufferRT_.colorTexture(),
+		    gbufferRT_.secondaryTexture(),
+		    shadowMaskRT_.colorTexture(),
+		    litRT_.framebuffer(),
+		    lightmapTex,
+		    callbacks.shadowStrength);
+	}
 
-	// Pass 4: Lightweight Post-Processing
+	// Pass 4: Lightweight Post-Processing (or neutral passthrough when bypassed)
 	Vec2 shakeOff;
 	float shakeAng = 0.0f;
-	PostProcessPass::updateShake(scene.postProcess(), dt, elapsedTimeSec, shakeOff, shakeAng);
-	postProcessPass_.render(cmdList, scene.postProcess(), litRT_.colorTexture(), finalRT_.framebuffer(), elapsedTimeSec, shakeOff, shakeAng);
+	PostProcessSettings neutralPost;
+	const PostProcessSettings &ppSettings = callbacks.bypassPostProcess ? neutralPost : scene.postProcess();
+	if (!callbacks.bypassPostProcess)
+		PostProcessPass::updateShake(scene.postProcess(), dt, elapsedTimeSec, shakeOff, shakeAng);
+	postProcessPass_.render(cmdList, ppSettings, litRT_.colorTexture(), finalRT_.framebuffer(), elapsedTimeSec, shakeOff, shakeAng);
 
 	// Pass 5: World-Space Text2DComponent (after post-processing so UI/world labels stay legible)
 	renderWorldText2D(device, cmdList, scene, camera, callbacks.defaultFont);
@@ -167,6 +177,19 @@ void RenderPipeline2D::shutdown()
 	shadowSys_.shutdown();
 	renderer_.shutdown();
 	device_ = nullptr;
+}
+
+nvrhi::ITexture *RenderPipeline2D::debugViewTexture(RenderDebugView view) const
+{
+	switch (view)
+	{
+		case RenderDebugView::FINAL: return finalRT_.colorTexture();
+		case RenderDebugView::GBUFFER_ALBEDO: return gbufferRT_.colorTexture();
+		case RenderDebugView::GBUFFER_NORMAL: return gbufferRT_.secondaryTexture();
+		case RenderDebugView::SHADOW_MASK: return shadowMaskRT_.colorTexture();
+		case RenderDebugView::LIT: return litRT_.colorTexture();
+	}
+	return finalRT_.colorTexture();
 }
 
 ///////////////////////////////////////////////////////////

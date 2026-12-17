@@ -18,6 +18,16 @@
 
 namespace verya {
 
+/// Intermediate/final render target selector for render debugging
+enum class RenderDebugView : uint8
+{
+	FINAL = 0,
+	GBUFFER_ALBEDO,
+	GBUFFER_NORMAL,
+	SHADOW_MASK,
+	LIT
+};
+
 /// Frame submission callbacks passed into unified RenderPipeline2D (shared by Runtime and Editor)
 struct RenderFrameCallbacks
 {
@@ -28,6 +38,8 @@ struct RenderFrameCallbacks
 	nvrhi::ITexture *lightmapTexture = nullptr;
 	Color clearColor{ 0.08f, 0.10f, 0.14f, 1.0f };
 	float shadowStrength = 0.75f;
+	bool bypassLighting = false;
+	bool bypassPostProcess = false;
 };
 
 /// Unified pure-2D multi-pass pipeline: G-Buffer MRT -> Shadow Mask -> 2D Lighting -> PostProcess -> World Text2D -> Overlay
@@ -69,7 +81,10 @@ class RenderPipeline2D
 	const Texture2D &ellipseShadowTexture() const { return ellipseShadowTex_; }
 	RenderTarget2D &finalRT() { return finalRT_; }
 	const RenderTarget2D &finalRT() const { return finalRT_; }
+	const RenderTarget2D &gbufferRT() const { return gbufferRT_; }
 	const RenderTarget2D &shadowMaskRT() const { return shadowMaskRT_; }
+	const RenderTarget2D &litRT() const { return litRT_; }
+	nvrhi::ITexture *debugViewTexture(RenderDebugView view) const;
 
   private:
 	void renderWorldText2D(
