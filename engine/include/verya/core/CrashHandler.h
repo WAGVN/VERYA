@@ -18,6 +18,11 @@ class CrashHandler
 	/// Captures the current thread's call stack using DbgHelp
 	static std::string captureStackTrace(unsigned int skipFrames = 0, unsigned int maxFrames = 48);
 
+	/// Captures the call stack of a machine context (e.g. EXCEPTION_POINTERS::ContextRecord) using
+	/// DbgHelp stack unwinding. This yields the stack of the *crashing* instruction rather than the
+	/// stack of the exception filter itself. Each frame is printed as "Module!Symbol+0xoffset".
+	static std::string captureStackTraceFromContext(void *contextRecord, unsigned int maxFrames = 48);
+
 	/// Generates a complete crash report (reason + stack trace + recent ActionHistory)
 	static std::string buildCrashReport(const std::string &reason, const std::string &stackTraceOverride = "");
 

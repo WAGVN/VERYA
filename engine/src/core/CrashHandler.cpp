@@ -3,6 +3,7 @@
 #include <verya/core/Log.h>
 #include <verya/platform/Paths.h>
 #include <chrono>
+#include <cstdlib>
 #include <csignal>
 #include <cstdio>
 #include <exception>
@@ -37,14 +38,58 @@ std::string formatExceptionCode(unsigned long code)
 }
 
 #ifdef _WIN32
-LONG WINAPI unhandledSehFilter(EXCEPTION_POINTERS *exInfo)
+PVOID gFirstChanceHandler = nullptr;
+bool gReportInProgress = false;
+
+/// Hardware faults that are never recoverable by design; C++ exceptions (0xE06D7363) are excluded.
+bool isFatalExceptionCode(unsigned long code)
+{
+	switch (code)
+	{
+		case EXCEPTION_ACCESS_VIOLATION:
+		case EXCEPTION_IN_PAGE_ERROR:
+		case EXCEPTION_ILLEGAL_INSTRUCTION:
+		case STATUS_PRIVILEGED_INSTRUCTION:
+		case EXCEPTION_STACK_OVERFLOW:
+		case EXCEPTION_DATATYPE_MISALIGNMENT:
+		case EXCEPTION_ARRAY_BOUNDS_EXCEEDED:
+		case EXCEPTION_GUARD_PAGE:
+		case EXCEPTION_INVALID_DISPOSITION:
+			return true;
+		default:
+			return false;
+	}
+}
+
+void writeSehCrashReport(EXCEPTION_POINTERS *exInfo, const char *suffix)
 {
 	const unsigned long code = exInfo && exInfo->ExceptionRecord ? exInfo->ExceptionRecord->ExceptionCode : 0;
-	const std::string reason = "Windows SEH Exception " + formatExceptionCode(code);
-	const std::string path = CrashHandler::writeCrashReportToFile(reason);
+	const std::string reason = "Windows SEH Exception " + formatExceptionCode(code) + suffix;
+	// Unwind from the faulting context so the report shows the real crash site, not the handler itself.
+	const std::string stack = CrashHandler::captureStackTraceFromContext(exInfo ? exInfo->ContextRecord : nullptr);
+	const std::string path = CrashHandler::writeCrashReportToFile(reason, stack);
 	std::fprintf(stderr, "[FATAL][CrashHandler] %s -> %s\n", reason.c_str(), path.c_str());
 	std::fflush(stderr);
+}
+
+LONG WINAPI unhandledSehFilter(EXCEPTION_POINTERS *exInfo)
+{
+	if (gReportInProgress)
+		return EXCEPTION_CONTINUE_SEARCH;
+	gReportInProgress = true;
+	writeSehCrashReport(exInfo, "");
 	return EXCEPTION_EXECUTE_HANDLER;
+}
+
+/// Opt-in fallback (VERYA_CRASH_FIRST_CHANCE=1) for hosts that suppress the unhandled exception
+/// filter (sandboxes, supervised CI agents): reports hardware faults at first chance.
+LONG WINAPI firstChanceVector(EXCEPTION_POINTERS *exInfo)
+{
+	if (gReportInProgress || !exInfo || !exInfo->ExceptionRecord || !isFatalExceptionCode(exInfo->ExceptionRecord->ExceptionCode))
+		return EXCEPTION_CONTINUE_SEARCH;
+	gReportInProgress = true;
+	writeSehCrashReport(exInfo, " (first-chance)");
+	return EXCEPTION_CONTINUE_SEARCH;
 }
 #endif
 
@@ -97,10 +142,16 @@ void CrashHandler::install(const std::string &crashLogDir)
 
 #ifdef _WIN32
 	gPrevSehFilter = SetUnhandledExceptionFilter(unhandledSehFilter);
+	if (const char *env = std::getenv("VERYA_CRASH_FIRST_CHANCE"); env && *env && std::string(env) != "0")
+		gFirstChanceHandler = AddVectoredExceptionHandler(1, firstChanceVector);
 #endif
 	gPrevTerminate = std::set_terminate(onTerminate);
 	std::signal(SIGABRT, onSignalAbort);
+#ifndef _WIN32
+	// On Windows access violations must reach the SEH filter above: only it receives the faulting
+	// CONTEXT, which the crash report needs to unwind the real call stack.
 	std::signal(SIGSEGV, onSignalAbort);
+#endif
 	gInstalled = true;
 }
 
@@ -111,13 +162,20 @@ void CrashHandler::uninstall()
 		return;
 
 #ifdef _WIN32
+	if (gFirstChanceHandler)
+	{
+		RemoveVectoredExceptionHandler(gFirstChanceHandler);
+		gFirstChanceHandler = nullptr;
+	}
 	SetUnhandledExceptionFilter(gPrevSehFilter);
 	gPrevSehFilter = nullptr;
 #endif
 	std::set_terminate(gPrevTerminate);
 	gPrevTerminate = nullptr;
 	std::signal(SIGABRT, SIG_DFL);
+#ifndef _WIN32
 	std::signal(SIGSEGV, SIG_DFL);
+#endif
 	gInstalled = false;
 }
 
@@ -165,6 +223,117 @@ std::string CrashHandler::captureStackTrace(unsigned int skipFrames, unsigned in
 	return oss.str();
 #else
 	(void)skipFrames;
+	(void)maxFrames;
+	return "  <stack capture unavailable on non-Windows>\n";
+#endif
+}
+
+#ifdef _WIN32
+	#ifdef _M_AMD64
+/// POD-only helper guarded by SEH so that a failing DbgHelp call can never turn a crash report
+/// into a second crash. Formats "<Module>!<Symbol>+0x<disp> (base+0x<rva>) file:line" lines.
+void unwindContextIntoBuffer(CONTEXT *ctx, unsigned int maxFrames, char *out, size_t cap)
+{
+	HANDLE process = GetCurrentProcess();
+	HANDLE thread = GetCurrentThread();
+	SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_LOAD_LINES);
+	SymInitialize(process, nullptr, TRUE);
+
+	STACKFRAME64 frame = {};
+	frame.AddrPC.Offset = ctx->Rip;
+	frame.AddrPC.Mode = AddrModeFlat;
+	frame.AddrFrame.Offset = ctx->Rbp;
+	frame.AddrFrame.Mode = AddrModeFlat;
+	frame.AddrStack.Offset = ctx->Rsp;
+	frame.AddrStack.Mode = AddrModeFlat;
+
+	alignas(SYMBOL_INFO) char symbolBuf[sizeof(SYMBOL_INFO) + 256] = {};
+	SYMBOL_INFO *symbol = reinterpret_cast<SYMBOL_INFO *>(symbolBuf);
+	symbol->MaxNameLen = 255;
+	symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
+
+	IMAGEHLP_MODULE64 moduleInfo = {};
+	moduleInfo.SizeOfStruct = sizeof(IMAGEHLP_MODULE64);
+	IMAGEHLP_LINE64 lineInfo = {};
+	lineInfo.SizeOfStruct = sizeof(IMAGEHLP_LINE64);
+
+	size_t len = 0;
+	DWORD64 lastAddr = 0;
+	__try
+	{
+		for (unsigned int i = 0; i < maxFrames && (cap - len) > 1024; ++i)
+		{
+			if (!StackWalk64(IMAGE_FILE_MACHINE_AMD64, process, thread, &frame, ctx, nullptr,
+			                 SymFunctionTableAccess64, SymGetModuleBase64, nullptr))
+				break;
+			const DWORD64 addr = frame.AddrPC.Offset;
+			if (!addr || addr == lastAddr)
+				continue;
+			lastAddr = addr;
+
+			char module[33] = "?";
+			moduleInfo.SizeOfStruct = sizeof(IMAGEHLP_MODULE64);
+			if (SymGetModuleInfo64(process, addr, &moduleInfo))
+			{
+				strncpy(module, moduleInfo.ModuleName, 32);
+				module[32] = '\0';
+			}
+
+			DWORD64 displacement = 0;
+			char symbolText[320];
+			symbol->MaxNameLen = 255;
+			if (SymFromAddr(process, addr, &displacement, symbol))
+				snprintf(symbolText, sizeof(symbolText), "%s+0x%llx", symbol->Name,
+				         static_cast<unsigned long long>(displacement));
+			else
+				snprintf(symbolText, sizeof(symbolText), "0x%llx", static_cast<unsigned long long>(addr));
+
+			char lineText[512] = "";
+			DWORD lineDisplacement = 0;
+			if (SymGetLineFromAddr64(process, addr, &lineDisplacement, &lineInfo))
+				snprintf(lineText, sizeof(lineText), " %s:%lu", lineInfo.FileName, lineInfo.LineNumber);
+
+			const int written = snprintf(out + len, cap - len, "  [%u] %s!%s (base+0x%llx)%s\n", i, module, symbolText,
+			                             static_cast<unsigned long long>(addr - SymGetModuleBase64(process, addr)), lineText);
+			if (written <= 0)
+				break;
+			if (static_cast<size_t>(written) >= cap - len)
+			{
+				len = cap - 1;
+				break;
+			}
+			len += static_cast<size_t>(written);
+		}
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER)
+	{
+		snprintf(out + len, cap - len, "  <stack walk aborted with exception 0x%08lX>\n", GetExceptionCode());
+	}
+	out[cap - 1] = '\0';
+}
+	#endif // _M_AMD64
+#endif // _WIN32
+
+std::string CrashHandler::captureStackTraceFromContext(void *contextRecord, unsigned int maxFrames)
+{
+#ifdef _WIN32
+	if (!contextRecord)
+		return captureStackTrace(1, maxFrames);
+	constexpr unsigned int MAX_CAP = 64;
+	if (maxFrames > MAX_CAP)
+		maxFrames = MAX_CAP;
+	#ifdef _M_AMD64
+	// The faulting instruction itself first, so the report identifies the crash site even if
+	// unwinding fails afterwards.
+	char buffer[16 * 1024] = {};
+	CONTEXT ctx = *static_cast<CONTEXT *>(contextRecord); // StackWalk64 mutates the context
+	unwindContextIntoBuffer(&ctx, maxFrames, buffer, sizeof(buffer));
+	return std::string(buffer);
+	#else
+	return captureStackTrace(1, maxFrames); // non-x64: fall back to the filter's own stack
+	#endif
+#else
+	(void)contextRecord;
 	(void)maxFrames;
 	return "  <stack capture unavailable on non-Windows>\n";
 #endif

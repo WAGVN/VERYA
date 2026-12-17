@@ -1,3 +1,4 @@
+#include "TestHelpers.h"
 #include <doctest/doctest.h>
 #include <verya/assets/AssetDatabase.h>
 #include <verya/assets/AssetRegistry.h>
@@ -390,10 +391,19 @@ TEST_CASE("Assets .meta UUID survives rename, extensible AssetRegistry, VPAK par
 		REQUIRE(pakVfs.readString("assets/renamed_berry.custom", pakContent));
 		CHECK(pakContent == "berry_heal=35\n");
 
-		// Execute exported standalone game executable for 3 smoke frames!
-		const std::string cmd = "\"" + exp.executablePath + "\" --smoke-frames 3";
-		const int exitCode = std::system(cmd.c_str());
-		CHECK(exitCode == 0);
+		// Execute exported standalone game executable for 3 smoke frames.
+		// The exported game needs a real Vulkan device, so probe for one first and skip cleanly on GPU-less CI.
+		verya::VulkanContext gpuProbe;
+		verya::VulkanContextDesc probeDesc;
+		probeDesc.appName = "VeryaM4GpuProbe";
+		probeDesc.headless = true;
+		probeDesc.enableValidation = false;
+		if (verya_test::requireGpuOrSkip(gpuProbe, probeDesc, "M4 exported exe run"))
+		{
+			gpuProbe.shutdown();
+			const std::string cmd = "\"" + exp.executablePath + "\" --smoke-frames 3";
+			CHECK(std::system(cmd.c_str()) == 0);
+		}
 	}
 
 	std::filesystem::remove_all(projDir, ec);

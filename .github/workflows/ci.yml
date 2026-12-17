@@ -6,6 +6,13 @@ on:
   pull_request:
     branches: [ main ]
 
+env:
+  # GitHub-hosted Windows runners have no GPU and no Vulkan runtime. The unit tests therefore run on
+  # Mesa lavapipe (a CPU implementation of Vulkan 1.4) together with the official Vulkan loader.
+  # Both are fetched as portable archives below: no installer, no admin rights needed.
+  VERYA_VULKAN_LOADER_VERSION: '1.4.370.0'
+  VERYA_MESA_VERSION: '26.3.1'
+
 jobs:
   format-and-build:
     strategy:
@@ -38,7 +45,49 @@ jobs:
       - name: Build (${{ matrix.config }})
         run: cmake --build build --config ${{ matrix.config }} --parallel
 
+      - name: Install software Vulkan (Vulkan loader + Mesa lavapipe)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vk = Join-Path $env:RUNNER_TEMP 'verya-vulkan-soft'
+          New-Item -ItemType Directory -Force -Path $vk | Out-Null
+
+          # 1) Official Vulkan loader (vulkan-1.dll), shipped by LunarG as a portable components zip.
+          $loaderVer = "${{ env.VERYA_VULKAN_LOADER_VERSION }}"
+          $rtName = "VulkanRT-X64-$loaderVer-Components"
+          $rtZip = Join-Path $env:RUNNER_TEMP 'vulkanrt-components.zip'
+          $rtDir = Join-Path $env:RUNNER_TEMP 'vulkanrt'
+          Invoke-WebRequest "https://sdk.lunarg.com/sdk/download/$loaderVer/windows/$rtName.zip" -OutFile $rtZip
+          Expand-Archive -Path $rtZip -DestinationPath $rtDir
+          Copy-Item (Join-Path $rtDir "$rtName\x64\vulkan-1.dll") $vk
+
+          # 2) Mesa lavapipe: a CPU Vulkan driver. vulkan_lvp.dll needs libgallium_wgl.dll next to it.
+          $mesaVer = "${{ env.VERYA_MESA_VERSION }}"
+          $mesaArchive = Join-Path $env:RUNNER_TEMP 'mesa.7z'
+          Invoke-WebRequest "https://github.com/pal1000/mesa-dist-win/releases/download/$mesaVer/mesa3d-$mesaVer-release-msvc.7z" -OutFile $mesaArchive
+          $7z = (Get-Command 7z.exe -ErrorAction SilentlyContinue).Source
+          if (-not $7z) { $7z = 'C:\Program Files\7-Zip\7z.exe' }
+          & $7z e $mesaArchive "-o$vk" -y x64/vulkan_lvp.dll x64/libgallium_wgl.dll x64/dxil.dll x64/lvp_icd.x86_64.json
+          if ($LASTEXITCODE -ne 0) { throw "Failed to extract Mesa lavapipe" }
+
+          # The loader must be reachable from the test executable and from exported games that
+          # the tests launch from temp directories, hence PATH. VK_DRIVER_FILES pins the driver
+          # list to lavapipe only, so the stack behaves identically on every runner.
+          $env:PATH = "$vk;$env:PATH"
+          $env:VK_DRIVER_FILES = Join-Path $vk 'lvp_icd.x86_64.json'
+
+          # Sanity check: fail the job early and visibly if the software Vulkan stack is broken.
+          & (Join-Path $rtDir "$rtName\x64\vulkaninfo.exe") --summary
+          if ($LASTEXITCODE -ne 0) { throw "vulkaninfo failed: software Vulkan stack is not usable" }
+
+          $vk | Out-File -FilePath $env:GITHUB_PATH -Append
+          "VK_DRIVER_FILES=$env:VK_DRIVER_FILES" | Out-File -FilePath $env:GITHUB_ENV -Append
+
       - name: Run CTest (${{ matrix.config }})
+        # VERYA_REQUIRE_GPU=1 turns a silent "no GPU -> skip" into a failure, so the GPU tests
+        # above are proven to have executed on lavapipe instead of being skipped.
+        env:
+          VERYA_REQUIRE_GPU: '1'
         run: ctest --test-dir build -C ${{ matrix.config }} --output-on-failure
 
       - name: Upload test logs on failure

@@ -198,7 +198,7 @@ int main(int argc, char **argv)
 		rhiDesc.enableValidation = true;
 	if (!rhi.initialize(rhiDesc))
 	{
-		VERYA_LOG_FATAL("Runtime", "Failed to initialize Vulkan/NVRHI graphics context");
+		VERYA_LOG_FATAL("Runtime", "Failed to initialize Vulkan/NVRHI graphics context (a Vulkan 1.2 capable GPU driver with vulkan-1.dll is required)");
 		window.destroy();
 		return 1;
 	}

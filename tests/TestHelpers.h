@@ -28,11 +28,12 @@ inline bool requireGpuOrSkip(verya::VulkanContext &rhi, const verya::VulkanConte
 
 	if (isGpuRequiredByEnv())
 	{
-		FAIL("VERYA_REQUIRE_GPU is set, but VulkanContext::initialize failed in ", testName);
+		// Wrapped in std::string: doctest streams a bare const char* as a pointer, not as text.
+		FAIL("VERYA_REQUIRE_GPU is set, but VulkanContext::initialize failed in ", std::string(testName));
 		return false;
 	}
 
-	MESSAGE("[SKIP][GPU] ", testName, " skipped (no Vulkan GPU available; set VERYA_REQUIRE_GPU=1 to enforce)");
+	MESSAGE("[SKIP][GPU] ", std::string(testName), " skipped (no Vulkan GPU available; set VERYA_REQUIRE_GPU=1 to enforce)");
 	return false;
 }
 

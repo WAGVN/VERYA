@@ -13,6 +13,12 @@
 #include <cstring>
 #include <vector>
 
+#ifdef _WIN32
+	#include <windows.h>
+#else
+	#include <dlfcn.h>
+#endif
+
 VULKAN_HPP_DEFAULT_DISPATCH_LOADER_DYNAMIC_STORAGE
 
 namespace verya {
@@ -62,18 +68,61 @@ VKAPI_ATTR VkBool32 VKAPI_CALL vulkanDebugCallback(
 	return VK_FALSE;
 }
 
+/// Process-lifetime handle to the Vulkan loader (vulkan-1.dll / libvulkan).
+/// Unlike vk::DynamicLoader this never throws when the loader is missing: a missing
+/// loader is reported as "not loaded" so callers can degrade gracefully instead of
+/// terminating the process with an uncaught std::runtime_error.
+class VulkanLoaderLibrary
+{
+  public:
+	VulkanLoaderLibrary()
+	{
+#ifdef _WIN32
+		m_handle = static_cast<void *>(LoadLibraryA("vulkan-1.dll"));
+#elif defined(__APPLE__)
+		m_handle = dlopen("libvulkan.1.dylib", RTLD_NOW | RTLD_LOCAL);
+#else
+		m_handle = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
+		if (!m_handle)
+			m_handle = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
+#endif
+	}
+
+	// Deliberately never unloaded: function pointers handed to the vulkan.hpp dispatcher
+	// and to GLFW must stay valid for the lifetime of the process.
+	VulkanLoaderLibrary(const VulkanLoaderLibrary &) = delete;
+	VulkanLoaderLibrary &operator=(const VulkanLoaderLibrary &) = delete;
+
+	bool loaded() const { return m_handle != nullptr; }
+
+	PFN_vkGetInstanceProcAddr getInstanceProcAddr() const
+	{
+		if (!m_handle)
+			return nullptr;
+#ifdef _WIN32
+		return reinterpret_cast<PFN_vkGetInstanceProcAddr>(
+		    GetProcAddress(static_cast<HMODULE>(m_handle), "vkGetInstanceProcAddr"));
+#else
+		return reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(m_handle, "vkGetInstanceProcAddr"));
+#endif
+	}
+
+  private:
+	void *m_handle = nullptr;
+};
+
+VulkanLoaderLibrary &vulkanLoader()
+{
+	static VulkanLoaderLibrary library;
+	return library;
+}
+
 }
 
 struct VulkanContext::Impl
 {
 	VulkanContextDesc desc;
 	NvrhiMessageCallback nvrhiCallback;
-
-#if VK_HEADER_VERSION >= 301
-	vk::detail::DynamicLoader dynamicLoader{ "vulkan-1.dll" };
-#else
-	vk::DynamicLoader dynamicLoader{ "vulkan-1.dll" };
-#endif
 
 	VkInstance instance = VK_NULL_HANDLE;
 	VkDebugUtilsMessengerEXT debugMessenger = VK_NULL_HANDLE;
@@ -110,13 +159,13 @@ struct VulkanContext::Impl
 
 	bool createInstance()
 	{
-		if (!dynamicLoader.success())
+		if (!vulkanLoader().loaded())
 		{
 			VERYA_LOG_WARN("RHI", "Failed to load vulkan-1.dll; Vulkan unavailable");
 			return false;
 		}
 
-		auto vkGetInstanceProcAddr = dynamicLoader.getProcAddress<PFN_vkGetInstanceProcAddr>("vkGetInstanceProcAddr");
+		auto vkGetInstanceProcAddr = vulkanLoader().getInstanceProcAddr();
 		if (!vkGetInstanceProcAddr)
 		{
 			VERYA_LOG_ERROR("RHI", "vkGetInstanceProcAddr not found in vulkan-1.dll");
@@ -325,6 +374,36 @@ struct VulkanContext::Impl
 		std::vector<const char *> deviceExtensions;
 		if (!desc.headless)
 			deviceExtensions.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+
+		// NVRHI's Vulkan backend always renders through dynamic rendering (vkCmdBeginRendering) and
+		// synchronizes through synchronization2 (vkCmdPipelineBarrier2), so both are hard requirements.
+		// Per the spec, vkGetDeviceProcAddr may return null for entry points of extensions that were
+		// not enabled: strict drivers (Mesa/lavapipe) then crash, others (NVIDIA) work only by luck.
+		// So require both here, and enable them explicitly on every device.
+		static constexpr const char *requiredExtensions[] = {
+			VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME,
+			VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME,
+		};
+		{
+			uint32 supportedCount = 0;
+			VULKAN_HPP_DEFAULT_DISPATCHER.vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &supportedCount, nullptr);
+			std::vector<VkExtensionProperties> supportedExtensions(supportedCount);
+			VULKAN_HPP_DEFAULT_DISPATCHER.vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &supportedCount, supportedExtensions.data());
+			for (const char *required : requiredExtensions)
+			{
+				const bool supported = std::any_of(supportedExtensions.begin(),
+				                                   supportedExtensions.end(),
+				                                   [&](const VkExtensionProperties &extension) {
+					                                   return std::strcmp(extension.extensionName, required) == 0;
+				                                   });
+				if (!supported)
+				{
+					VERYA_LOG_ERROR("RHI", "GPU '", gpuNameStr, "' does not support ", required, ", which the renderer requires");
+					return false;
+				}
+				deviceExtensions.push_back(required);
+			}
+		}
 
 		VkDeviceCreateInfo devCreateInfo{};
 		devCreateInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;

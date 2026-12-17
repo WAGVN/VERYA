@@ -1,3 +1,4 @@
+#include "TestHelpers.h"
 #include <doctest/doctest.h>
 
 #include <verya/animation/KeyframeTimeline.h>
@@ -43,15 +44,6 @@ std::filesystem::path makeTempDir(const std::string &tag)
 	std::filesystem::remove_all(p, ec);
 	std::filesystem::create_directories(p, ec);
 	return p;
-}
-
-bool requireGpuOrWarn(const char *testName)
-{
-	const char *env = std::getenv("VERYA_REQUIRE_GPU");
-	if (env && std::string(env) == "1")
-		return true;
-	(void)testName;
-	return false;
 }
 
 } // namespace
@@ -546,7 +538,7 @@ TEST_CASE("M11 P3 VideoPlayer (FFmpeg): DirectoryMount & ArchiveMount (.vpak) As
 	rhiDesc.appName = "VeryaM11VideoTest";
 	rhiDesc.headless = true;
 	rhiDesc.enableValidation = true;
-	if (rhi.initialize(rhiDesc) || !requireGpuOrWarn("M11 Video GPU"))
+	if (verya_test::requireGpuOrSkip(rhi, rhiDesc, "M11 Video GPU upload"))
 	{
 		REQUIRE(rhi.device() != nullptr);
 		{

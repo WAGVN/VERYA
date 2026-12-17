@@ -1,3 +1,4 @@
+#include "TestHelpers.h"
 #include <doctest/doctest.h>
 #include <verya/assets/AssetDatabase.h>
 #include <verya/assets/PakArchive.h>
@@ -144,11 +145,21 @@ TEST_CASE("M6 End-to-End: Build Don't Starve Prototype purely via CLI from empty
 	lua.shutdown();
 	audio.shutdown();
 
-	// 3. Execute the actual exported standalone executable on RTX 4060 & save verification screenshot
-	const std::string runCmd = "\"\"" + exportedExe.string() + "\" --smoke-frames 15 --screenshot \"" + shotPath.string() + "\"\"";
-	CHECK(std::system(runCmd.c_str()) == 0);
-	CHECK(std::filesystem::exists(shotPath));
-	CHECK(std::filesystem::file_size(shotPath) > 500);
+	// 3. Execute the actual exported standalone executable & save verification screenshot.
+	// The exported game needs a real Vulkan device, so probe for one first and skip cleanly on GPU-less CI.
+	verya::VulkanContext gpuProbe;
+	verya::VulkanContextDesc probeDesc;
+	probeDesc.appName = "VeryaM6GpuProbe";
+	probeDesc.headless = true;
+	probeDesc.enableValidation = false;
+	if (verya_test::requireGpuOrSkip(gpuProbe, probeDesc, "M6 exported exe run"))
+	{
+		gpuProbe.shutdown();
+		const std::string runCmd = "\"\"" + exportedExe.string() + "\" --smoke-frames 15 --screenshot \"" + shotPath.string() + "\"\"";
+		CHECK(std::system(runCmd.c_str()) == 0);
+		CHECK(std::filesystem::exists(shotPath));
+		CHECK(std::filesystem::file_size(shotPath) > 500);
+	}
 
 	std::filesystem::remove(shotPath, ec);
 	std::filesystem::remove_all(projDir, ec);
